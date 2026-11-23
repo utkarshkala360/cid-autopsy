@@ -28,10 +28,11 @@ export const SYNC = {
   overlapMs: 10 * MINUTE, // read a little past the milestone, in case rows land out of order
   refreshDays: 5,
   refreshEveryMs: DAY,
-  snapshotEveryMs: 10 * MINUTE,
-  // Pages pull a stream again only after this, so moving between pages doesn't start a pull each
-  // time (owner, 2026-11-13). Lower bound on top of pullEveryMs.
-  pageEveryMs: 5 * MINUTE,
+  // Pages pull the client list and each stream again only after this; the Refresh button pulls at
+  // once (owner, 2026-11-23: once in 30 minutes or on click, was 5 minutes). Lower bound on top of
+  // pullEveryMs.
+  snapshotEveryMs: 30 * MINUTE,
+  pageEveryMs: 30 * MINUTE,
   // Detailed rows (system logs, CRM callouts, calls) are kept 15 days; snapshots (daily summaries,
   // phone and integration changes, portal events) 30 days (owner, 2026-11-13).
   retainDays: 15,
@@ -993,7 +994,7 @@ export async function planPull(clientId: string | null, force = false): Promise<
   const steps: PullStep[] = [];
   // The client list carries every license: pull it at once, on any page, while a phone lacks its agent
   // name or full number (both added 2026-11-13) or was saved by older code (LICENSE_READ_VERSION),
-  // instead of waiting for its next 10-minute turn. The pull re-saves every license, old ones too.
+  // instead of waiting for its next 30-minute turn. The pull re-saves every license, old ones too.
   const namesMissing = await db()`
     SELECT 1 FROM ca_licenses WHERE removed_at IS NULL
       AND ((member_id IS NOT NULL AND agent_name IS NULL) OR number IS NULL OR read_version < ${LICENSE_READ_VERSION})
@@ -1671,7 +1672,22 @@ export async function readDaily(scope: { clientId?: string | null; licenseId?: s
 
 // The last delivered callout, the last call, and the last call that went all the way through: accepted by the CRM,
 // with its recording when one was made (`isComplete` in issues.ts).
-export type LastSync = { syncAt: string | null; callAt: string | null; completeAt: string | null; completeCallId: string | null };
+export type LastSync = { syncAt: string | null; callAt: string | null; completeAt: string | null; completeCallId: string | null; counts?: SyncCounts };
+
+// Every stored call of a client or license, for its CRM sync state (`syncStateOf` in issues.ts):
+// whether it ever reached the CRM, and its failures since the last call that did. A call counts as
+// failed the way `isFailed` does: its latest callout failed and none was accepted.
+export type SyncCounts = {
+  firstCallAt: string | null;
+  firstSyncAt: string | null;
+  // When the last call that reached the CRM was made.
+  lastSyncCallAt: string | null;
+  synced: number;
+  failed: number;
+  // Failed calls made after the last call that reached the CRM (all of them when none did).
+  failedAfter: number;
+  failingSince: string | null;
+};
 
 export type LastSyncs = {
   clients: Map<string, LastSync>;
@@ -1697,14 +1713,48 @@ export async function readLastSyncs(clientId: string | null): Promise<LastSyncs>
       clientId ? [clientId] : [],
     ),
   ]);
+  const [clientCounts, licenseCounts] = await Promise.all([readSyncCounts("client_id", clientId), readSyncCounts("license_id", clientId)]);
   const result: LastSyncs = { clients: new Map(), licenses: new Map(), platforms: new Map() };
   for (const r of calls) {
     const value = { syncAt: isoOrNull(r.sync_at), callAt: isoOrNull(r.call_at), completeAt: isoOrNull(r.complete_at), completeCallId: r.complete_call ?? null };
-    if (Number(r.by_client) === 1) result.clients.set(r.client_id, value);
-    else if (r.license_id) result.licenses.set(r.license_id, value);
+    if (Number(r.by_client) === 1) result.clients.set(r.client_id, { ...value, counts: clientCounts.get(r.client_id) });
+    else if (r.license_id) result.licenses.set(r.license_id, { ...value, counts: licenseCounts.get(r.license_id) });
   }
   for (const r of platforms) result.platforms.set(`${r.client_id}|${r.platform_id}`, { syncAt: isoOrNull(r.sync_at), calloutAt: isoOrNull(r.callout_at) });
   return result;
+}
+
+async function readSyncCounts(key: "client_id" | "license_id", clientId: string | null): Promise<Map<string, SyncCounts>> {
+  const rows = await db().query(
+    `WITH c AS (
+       SELECT ${key} AS k, coalesce(ingested_at, first_callout_at) AS at, first_delivered_at,
+         (first_delivered_at IS NULL AND last_status = 'failed') AS failed
+       FROM ca_calls WHERE client_id IS NOT NULL AND ${key} IS NOT NULL ${clientId ? "AND client_id = $1" : ""}
+     ), s AS (
+       SELECT k, max(at) FILTER (WHERE first_delivered_at IS NOT NULL) AS last_ok FROM c GROUP BY k
+     )
+     SELECT c.k, min(c.at) AS first_call, min(c.first_delivered_at) AS first_sync, max(s.last_ok) AS last_ok,
+       count(*) FILTER (WHERE c.first_delivered_at IS NOT NULL) AS synced,
+       count(*) FILTER (WHERE c.failed) AS failed,
+       count(*) FILTER (WHERE c.failed AND (s.last_ok IS NULL OR c.at > s.last_ok)) AS failed_after,
+       min(c.at) FILTER (WHERE c.failed AND (s.last_ok IS NULL OR c.at > s.last_ok)) AS failing_since
+     FROM c JOIN s USING (k) GROUP BY c.k`,
+    clientId ? [clientId] : [],
+  );
+  return new Map(
+    rows.map((r) => [
+      r.k as string,
+      {
+        firstCallAt: isoOrNull(r.first_call),
+        firstSyncAt: isoOrNull(r.first_sync),
+        lastSyncCallAt: isoOrNull(r.last_ok),
+        synced: Number(r.synced),
+        failed: Number(r.failed),
+        failedAfter: Number(r.failed_after),
+        failingSince: isoOrNull(r.failing_since),
+      },
+    ]),
+  );
 }
 
 // Calls between `since` and `before` whose recording or callout is still open: never verified, verified

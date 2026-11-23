@@ -1,4 +1,5 @@
 import "server-only";
+import { db } from "@/lib/db";
 import { agentText, httpClass, phoneText } from "@/lib/callanchor/labels";
 import {
   applySettings,
@@ -8,6 +9,8 @@ import {
   callTime,
   clientContext,
   clientIssues,
+  syncStateOf,
+  withSyncState,
   finishLicense,
   fleetLicenseContext,
   fleetStall,
@@ -39,6 +42,7 @@ import {
   type Issue,
   type LicenseHealth,
   type LicenseStatus,
+  type SyncState,
   type Pulse,
   type Seat,
 } from "@/lib/callanchor/issues";
@@ -336,7 +340,7 @@ async function assess(now: number, only: string | null, live?: { tenant: TenantS
       const day = calls.filter((c) => within(c, now, DAY));
       const last = lastSyncs.clients.get(clientId);
       const pulseOf = pulse({ rows: rowsByClient.get(clientId) ?? [], calls24h: day, pool: [...calls, ...clientOpen], ctx, now, lastSyncAt: last?.syncAt ?? null, lastCallAt: last?.callAt ?? null, lastComplete: lastCompleteOf(last) });
-      const own = clientIssues(
+      const own = withSyncState(clientIssues(
         {
           clientId,
           status: snapshot.status ?? "unknown",
@@ -354,7 +358,7 @@ async function assess(now: number, only: string | null, live?: { tenant: TenantS
           replyShapes: shapesByClient.get(clientId) ?? [],
         },
         now,
-      );
+      ), syncStateOf(last?.counts), now);
       // A shared license problem is raised once, so its client issue replaces the per-license ones.
       const licenseIssues = rolled.licenses.flatMap((h) => h.issues.filter((i) => !i.rolledUp));
       let issues = [...own, ...rolled.issues, ...licenseIssues].sort(byIssue);
@@ -470,17 +474,51 @@ function errorGroups(events: StoredCallout[], names: Map<string, string>): Error
 }
 
 // ---- Serving page data while it's recomputed (owner, 2026-11-13: don't make the user wait) ----
-// A page gets the last computed data at once; when that's older than FRESH_MS it's recomputed in
-// the background (one at a time per key), and the next refresh shows it. Only the very first read
+// A page gets the last computed data at once; when it's out of date (below) it's recomputed in the
+// background (one at a time per key), and the next refresh shows it. Only the very first read
 // waits. Kept in this server's memory, so a cold instance reads once.
-const FRESH_MS = 5_000;
-const KEEP_MS = 30 * 60_000;
-const memo = new Map<string, { at: number; value?: unknown; pending?: Promise<unknown> }>();
+//
+// Kept data is recomputed only when it could have changed (owner, 2026-11-23: not on every click):
+// a pull saved new data, a client was marked internal or thresholds were saved (on any server, read
+// from the tables as a version), or it's STALE_MS old, since issues judged on elapsed time move on
+// their own. Recomputing re-reads days of calls (megabytes), so it was the bulk of database egress
+// when it ran 5 seconds after any read.
+const STALE_MS = 30 * 60_000;
+// Older than this, a read waits for fresh data instead of showing it.
+const KEEP_MS = 2 * 60 * 60_000;
+const memo = new Map<string, { at: number; version?: string; value?: unknown; pending?: Promise<unknown> }>();
+
+// What the kept data was computed from: the last finished pull and the last flag or settings change.
+// A few bytes, checked at most every VERSION_CHECK_MS per server.
+const VERSION_CHECK_MS = 10_000;
+const versionMemo: { at: number; value: string; pending?: Promise<string> } = { at: 0, value: "" };
+function dataVersion(): Promise<string> {
+  if (Date.now() - versionMemo.at < VERSION_CHECK_MS) return Promise.resolve(versionMemo.value);
+  versionMemo.pending ??= db()`
+    SELECT concat_ws('|',
+      (SELECT max(finished_at) FROM ca_pull_jobs)::text,
+      (SELECT max(updated_at) || ':' || count(*) FROM ca_client_flags),
+      (SELECT max(updated_at) || ':' || count(*) FROM ca_health_settings)) AS v`
+    .then(
+      ([row]) => String(row?.v ?? ""),
+      () => versionMemo.value, // the database is unreachable: keep serving what's kept
+    )
+    .then((value) => {
+      versionMemo.value = value;
+      versionMemo.at = Date.now();
+      return value;
+    })
+    .finally(() => {
+      versionMemo.pending = undefined;
+    });
+  return versionMemo.pending;
+}
 
 // Custom ranges add keys, so the oldest settled ones go once there are too many.
 const MEMO_MAX = 200;
 
 async function cached<T>(key: string, compute: () => Promise<T>): Promise<T> {
+  const version = await dataVersion();
   const now = Date.now();
   if (!memo.has(key) && memo.size >= MEMO_MAX) {
     const oldest = [...memo].filter(([, e]) => !e.pending).sort((a, b) => a[1].at - b[1].at).slice(0, memo.size - MEMO_MAX + 1);
@@ -493,6 +531,7 @@ async function cached<T>(key: string, compute: () => Promise<T>): Promise<T> {
       .then((value) => {
         entry.value = value;
         entry.at = Date.now();
+        entry.version = version;
         return value;
       })
       .finally(() => {
@@ -501,7 +540,7 @@ async function cached<T>(key: string, compute: () => Promise<T>): Promise<T> {
     return entry.pending as Promise<T>;
   };
   if (entry.value !== undefined && now - entry.at < KEEP_MS) {
-    if (now - entry.at >= FRESH_MS) start().catch(() => undefined);
+    if (now - entry.at >= STALE_MS || entry.version !== version) start().catch(() => undefined);
     return entry.value as T;
   }
   return start();
@@ -754,7 +793,13 @@ export function funnel(calls: StoredCall[], ctx: ClientContext, now: number) {
   };
 }
 
-export async function loadClientHealth(cookie: string, clientId: string, asked: TimeRange) {
+// A client's and a phone's pages are kept like the fleet's (owner, 2026-11-23), so moving between
+// tabs, filters and back doesn't read CallAnchor and the store again each time.
+export function loadClientHealth(cookie: string, clientId: string, asked: TimeRange) {
+  return cached(`client:${clientId}:${asked.id}`, () => computeClientHealth(cookie, clientId, asked));
+}
+
+async function computeClientHealth(cookie: string, clientId: string, asked: TimeRange) {
   const started = Date.now();
   await loadSettings();
   const base = `/api/clients/${clientId}`;
@@ -942,6 +987,8 @@ export type LicenseEntity = EntityBase & {
   // new agent restarted it. Null once it has a full day of calls.
   learning: { readyAt: string | null; newAgent: boolean; since: string | null } | null;
   lastCallAt: string | null;
+  // Never synced, stopped after syncing, some calls fail, or all synced, over every stored call.
+  sync: SyncState | undefined;
 };
 export type DeviceEntity = EntityBase & {
   device: string;
@@ -1132,6 +1179,7 @@ async function computeEntities(showInternal: boolean, asked: TimeRange) {
           }
         : null,
       lastCallAt: h.lastCallAt,
+      sync: h.sync,
       level: h.status,
       levelNote: levelNote(h.status, needs),
       needs,
@@ -1258,7 +1306,11 @@ const LICENSE_FIELD_LABELS: Record<string, string> = {
 
 // One license: its status and issues, its calls against its 7-day baseline, and its change history.
 // The agent's name is read live when a CallAnchor session is available.
-export async function loadLicense(licenseId: string, cookie: string | null, asked: TimeRange) {
+export function loadLicense(licenseId: string, cookie: string | null, asked: TimeRange) {
+  return cached(`license:${licenseId}:${asked.id}`, () => computeLicense(licenseId, cookie, asked));
+}
+
+async function computeLicense(licenseId: string, cookie: string | null, asked: TimeRange) {
   await loadSettings();
   const now = Date.now();
   const range = settle(asked, now);

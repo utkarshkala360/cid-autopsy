@@ -12,9 +12,11 @@ const securityHeaders = [
 const nextConfig: NextConfig = {
   poweredByHeader: false,
   experimental: {
-    // Keep visited pages in the browser's router cache for 30s so going back and forth is instant.
-    // Every mutation calls revalidatePath, which clears it, so your own changes show immediately.
-    staleTimes: { dynamic: 30 },
+    // Keep visited pages in the browser's router cache for 5 minutes, so going back and forth is
+    // instant and doesn't ask the server again (owner, 2026-11-23). Every mutation calls
+    // revalidatePath and a finished pull or Refresh calls router.refresh, which clear it, so changes
+    // still show at once.
+    staleTimes: { dynamic: 300 },
   },
   turbopack: {
     rules: {

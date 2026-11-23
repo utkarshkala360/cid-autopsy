@@ -1,11 +1,11 @@
 import Link from "next/link";
 import type { CoverageSummary, Drill, FunnelStep, JourneyStep, Level } from "@/lib/callanchor/health";
-import type { CallStage, Day, Issue, IssueLevel, JourneySummary, LicenseStatus, Pulse } from "@/lib/callanchor/issues";
+import type { CallStage, Day, Issue, IssueLevel, JourneySummary, LicenseStatus, Pulse, SyncState } from "@/lib/callanchor/issues";
 import type { ReplySuggestion, StoreStatus } from "@/lib/callanchor/store";
 import { badgeClass, cardClass, secondaryButtonClass } from "@/components/ui";
 import { StatCell, type IconName, type Tone } from "./ui";
 import { EstimatedProgress } from "./Progress";
-import { DAY_STATES, ISSUE_LEVELS, LEVELS, LICENSE_STATUSES, TRENDS, ago, formatDay, formatHour, formatTime, int, issueHref, itemsHref, pct, rateClass } from "./format";
+import { DAY_STATES, ISSUE_LEVELS, LEVELS, LICENSE_STATUSES, TRENDS, ago, formatDay, formatHour, formatTime, int, issueHref, itemsHref, pct, rateClass, toneBadge } from "./format";
 
 // How complete and fresh the stored data is: last pull, stream errors, calls missing their ingest
 // log (finding D), empty hours and the snapshot's age. Replaces the raw store note.
@@ -81,6 +81,26 @@ export function issueLinks(basePath: string, issue: Issue) {
 
 // One issue as a table row: what's wrong in plain words, where, its impact, since when and its
 // trend. The title and the last column open its rows (owner, 2026-11-13: rows, not cards).
+// A phone's or client's CRM sync state as a chip (owner, 2026-11-19): never synced, stopped after
+// syncing, or fails on some calls. "All synced" only where asked (`showOk`); nothing when no call was sent.
+export function SyncTag({ sync, showOk = false }: { sync: SyncState | undefined; showOk?: boolean }) {
+  if (!sync) return null;
+  const since = sync.firstCallAt ? `since its first stored call on ${formatDay(sync.firstCallAt)}` : "in the stored calls";
+  const sent = sync.failed + sync.synced;
+  const tag =
+    sync.state === "never"
+      ? { tone: "red" as const, label: "Never synced", title: `None of its ${int(sync.failed)} failed calls ${since} reached the CRM` }
+      : sync.state === "stopped"
+        ? { tone: "red" as const, label: `Stopped · last synced ${formatDay(sync.lastSyncCallAt!)}`, title: `Synced until a call made ${formatTime(sync.lastSyncCallAt)} IST; all ${int(sync.failedAfter)} calls sent since failed` }
+        : sync.state === "some"
+          ? { tone: "amber" as const, label: `Some fail · ${int(sync.failed)} of ${int(sent)}`, title: `${int(sync.failed)} of ${int(sent)} sent calls failed ${since}; last synced call made ${formatTime(sync.lastSyncCallAt)} IST` }
+          : sync.state === "ok" && showOk
+            ? { tone: "green" as const, label: "All synced", title: `All ${int(sync.synced)} sent calls ${since} reached the CRM` }
+            : null;
+  if (!tag) return null;
+  return <span className={`${toneBadge(tag.tone)} whitespace-nowrap`} title={tag.title}>{tag.label}</span>;
+}
+
 function IssueRow({ issue, basePath, now, clientName, licenseLabel }: { issue: Issue; basePath: string; now: number; clientName?: string; licenseLabel?: string | null }) {
   const links = issueLinks(basePath, issue);
   return (
@@ -89,6 +109,7 @@ function IssueRow({ issue, basePath, now, clientName, licenseLabel }: { issue: I
       <td className="min-w-56 px-3 py-2 align-top">
         <Link href={links.primary} className={rowLinkClass}>{issue.title}</Link>
         {issue.newSinceVisit && <span className="ml-2 whitespace-nowrap rounded bg-indigo-100 px-1.5 py-0.5 text-xs font-medium text-indigo-800">New</span>}
+        {issue.sync && <span className="mt-1 block"><SyncTag sync={issue.sync} /></span>}
       </td>
       <td className="px-3 py-2 align-top text-slate-700">
         {clientName ?? "—"}

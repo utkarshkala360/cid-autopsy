@@ -2,11 +2,12 @@ import type { Metadata } from "next";
 import { phoneText } from "@/lib/callanchor/labels";
 import { notFound, redirect } from "next/navigation";
 import { customBounds, loadLicense, rangeFrom } from "@/lib/callanchor/health";
-import { RULES, type CallStage } from "@/lib/callanchor/issues";
+import { RULES, syncStateText, type CallStage } from "@/lib/callanchor/issues";
 import { HEALTH_PATH, requireCallAnchorSession, storedCookie } from "@/lib/callanchor/session";
-import { ago, formatDay, formatHour, formatTime, int, itemsHref, licenseHref } from "../../../../format";
+import { SYNC } from "@/lib/callanchor/store";
+import { ago, callHref, formatDay, formatHour, formatTime, int, itemsHref, licenseHref } from "../../../../format";
 import { CompareStrip, RangePicker } from "../../../../range-ui";
-import { Funnel, IssueList, JourneyRollup, ItemLink, Json, PulsePanel, Section, StatusBadge, Table, Tile, td } from "../../../../parts";
+import { DayStrip, Funnel, IssueList, JourneyRollup, ItemLink, Json, PulsePanel, Section, StatusBadge, SyncTag, Table, Tile, td } from "../../../../parts";
 
 export const metadata: Metadata = { title: "License" };
 
@@ -32,6 +33,9 @@ export default async function LicensePage({ params, searchParams }: PageProps<"/
   const { license: l, health } = data;
   // The journey's numbers open the range's calls; the pulse's fixed spans (1, 7, 30 days) keep theirs.
   const calls = (stage: CallStage) => itemsHref(HEALTH_PATH, { kind: "calls", stage, license: licenseId }, { client: l.clientId, range: data.range });
+ // Every stored call, so the sync history links open them all (owner, 2026-11-19).
+  const storedCalls = (stage: CallStage) => itemsHref(HEALTH_PATH, { kind: "calls", stage, license: licenseId }, { client: l.clientId, range: { query: { range: String(SYNC.retainDays) } } });
+  const sync = health?.sync;
   const pulseCalls = (stage: CallStage, window = 1) => itemsHref(HEALTH_PATH, { kind: "calls", stage, license: licenseId, window: String(window) }, { client: l.clientId });
   const peak = Math.max(1, ...data.chart.map((h) => Math.max(h.calls, h.baseline)));
   const cellLabel = (start: string) => (data.hourlyCells ? formatHour(start) : formatDay(start));
@@ -76,6 +80,39 @@ export default async function LicensePage({ params, searchParams }: PageProps<"/
         <p className="mt-2 text-xs text-slate-500">
           A dot on a day marks a change to the phone that day, such as an app update or a new agent; hover the day to see it.
         </p>
+      )}
+
+      {sync && sync.state !== "none" && (
+        <Section
+          title="CRM sync history"
+          note="Whether this phone ever reached the CRM, stopped, or fails on some calls, over every call stored for it, whatever the range above."
+        >
+          <div className="flex flex-wrap items-center gap-2">
+            <SyncTag sync={sync} showOk />
+            <p className="text-sm text-slate-700">{syncStateText(sync, now)}.</p>
+          </div>
+          <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <Tile label="First call that reached the CRM" value={sync.firstSyncAt ? ago(sync.firstSyncAt, now) : "Never"} detail={sync.firstSyncAt ? `${formatTime(sync.firstSyncAt)} IST` : `None since ${formatTime(sync.firstCallAt)} IST`} />
+            <Tile label="Last call that reached the CRM" value={sync.lastSyncCallAt ? ago(sync.lastSyncCallAt, now) : "Never"} detail={sync.lastSyncCallAt ? `made ${formatTime(sync.lastSyncCallAt)} IST` : "No stored call reached it"} />
+            <Tile
+              label="Failing since"
+              value={sync.failingSince ? ago(sync.failingSince, now) : "—"}
+              detail={sync.failingSince ? `${int(sync.failedAfter)} failed since the last synced call, first ${formatTime(sync.failingSince)} IST` : "No failure since the last synced call"}
+            />
+            <Tile label="Sent calls" value={`${int(sync.synced)} synced`} detail={`${int(sync.failed)} failed, of ${int(sync.synced + sync.failed)} sent since ${formatTime(sync.firstCallAt)} IST`} />
+          </div>
+          {health && (
+            <div className="mt-3 overflow-x-auto">
+              <DayStrip days={health.pulse.days.slice(-15)} />
+              <p className="mt-1 text-xs text-slate-500">The last 15 days, oldest first. Hover a day for its calls and how many reached the CRM.</p>
+            </div>
+          )}
+          <p className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-sm">
+            <ItemLink href={storedCalls("delivered")}>Calls that reached the CRM ({int(sync.synced)})</ItemLink>
+            <ItemLink href={storedCalls("failed")}>Calls whose sync failed ({int(sync.failed)})</ItemLink>
+            {health?.pulse.lastComplete && <ItemLink href={callHref(HEALTH_PATH, health.pulse.lastComplete.callId, undefined, l.clientId)}>Last call that went all the way through</ItemLink>}
+          </p>
+        </Section>
       )}
 
       <Section title="Issues">

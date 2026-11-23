@@ -5,13 +5,13 @@ import { usePathname, useRouter } from "next/navigation";
 
 const BASE = "/dashboard/call_anchor/health";
 const API = `${BASE}/pull`;
-// How often the browser checks on a running pull, and refreshes the page while one runs.
+// How often the browser checks on a running pull.
 const POLL_MS = 3_000;
-const REFRESH_MS = 10_000;
 // A scope pulled this recently isn't asked for again on the next page (owner, 2026-11-13: changing
 // pages shouldn't start a pull each time). Kept in session storage, so a reload remembers it too;
-// the server separately skips streams pulled in the last 5 minutes.
-const COOLDOWN_MS = 5 * 60 * 1000;
+// the server separately skips streams pulled in the last 30 minutes (owner, 2026-11-23: once in 30
+// minutes or on Refresh).
+const COOLDOWN_MS = 30 * 60 * 1000;
 const DONE_KEY = "ca-health-pulled";
 const readDone = (): Record<string, number> => {
   try {
@@ -58,8 +58,6 @@ const query = (clientId: string | null) => (clientId ? `?client=${encodeURICompo
 async function follow(clientId: string | null, refresh: () => void) {
   if (job.following) return;
   job.following = true;
-  let lastRefresh = Date.now();
-  let lastDone = 0;
   try {
     for (;;) {
       await sleep(POLL_MS);
@@ -68,14 +66,9 @@ async function follow(clientId: string | null, refresh: () => void) {
       const { status } = (await res.json()) as { status: Status | null };
       if (!status) break;
       if (status.running) {
+        // The page shows the new data once the pull ends: the server recomputes pages only then, so
+        // refreshing while it runs would show the same numbers (owner, 2026-11-23).
         job.set({ phase: "pulling", done: status.done, total: status.total, current: status.current, failures: status.failures });
-        // New data shows in place while it lands: a refresh is a background transition, and a page
-        // change always goes first.
-        if (status.done > lastDone && Date.now() - lastRefresh >= REFRESH_MS) {
-          lastRefresh = Date.now();
-          refresh();
-        }
-        lastDone = status.done;
         continue;
       }
       const seconds = status.finishedAt ? Math.round((Date.parse(status.finishedAt) - Date.parse(status.startedAt)) / 1000) : 0;
@@ -129,7 +122,7 @@ function usePullScope() {
 }
 
 // Manual refresh, top right of the health bar (owner, 2026-11-13): pulls now instead of waiting for
-// the 5-minute auto-sync, then can't be clicked again for 30 seconds. The server enforces the same.
+// the 30-minute auto-sync, then can't be clicked again for 30 seconds. The server enforces the same.
 const MANUAL_COOLDOWN_MS = 30_000;
 // When this tab last clicked it, kept across page changes; a reload forgets it, and the server's
 // own 30-second check still holds.
@@ -174,7 +167,7 @@ export function RefreshButton({ verifyHref }: { verifyHref: string }) {
         type="button"
         onClick={click}
         disabled={disabled}
-        title={pulling ? "Pulling from CallAnchor now" : waitMs > 0 ? `Can refresh again in ${seconds}s` : "Pull new data from CallAnchor now, without waiting for the 5-minute auto-sync"}
+        title={pulling ? "Pulling from CallAnchor now" : waitMs > 0 ? `Can refresh again in ${seconds}s` : "Pull new data from CallAnchor now, without waiting for the 30-minute auto-sync"}
         className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-700 disabled:cursor-not-allowed disabled:border-slate-200 disabled:bg-slate-50 disabled:text-slate-400"
       >
         <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden className={`h-3.5 w-3.5 ${pulling ? "animate-spin" : ""}`}>

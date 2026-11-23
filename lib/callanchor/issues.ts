@@ -1,9 +1,11 @@
 import "server-only";
 import { isAuthFailure, isSignInFailure, unavailableText } from "@/lib/callanchor/labels";
+import { issueModule } from "@/lib/callanchor/modules";
 export { MODULES, issueModule, type IssueModule } from "@/lib/callanchor/modules";
 import type {
   DayRow,
   LastSync,
+  SyncCounts,
   IntegrationChange,
   LicenseChange,
   OneApiStatus,
@@ -159,6 +161,8 @@ export type Issue = {
   notInCrm?: string[];
   // A license issue that most of the client's licenses share is raised once at client level instead.
   rolledUp?: boolean;
+  // On CRM issues of a phone or client: whether it ever reached the CRM, stopped, or fails on some calls.
+  sync?: SyncState;
   // Opened since the member's last visit to the fleet page.
   newSinceVisit?: boolean;
 };
@@ -602,6 +606,50 @@ function issue(scope: Scope, kind: string, level: IssueLevel, title: string, now
 
 const lastSyncText = (at: string | null, now: number) =>
   at ? `Last call that reached the CRM: ${istLabel(at)} (${ageText(now - Date.parse(at))} ago)` : "No stored call has ever reached the CRM";
+
+// ---- CRM sync state (owner, 2026-11-19) ----
+// A failure reads differently when the phone never synced (setup or the agent's mapping), stopped
+// after syncing (something changed) or fails on some calls (their data). Judged on every stored call,
+// so "never" means since the store began keeping this phone's calls.
+export type SyncStateKind = "never" | "stopped" | "some" | "ok" | "none";
+export type SyncState = SyncCounts & { state: SyncStateKind };
+
+export function syncStateOf(counts: SyncCounts | undefined): SyncState | undefined {
+  if (!counts) return undefined;
+  const state: SyncStateKind =
+    counts.failed === 0
+      ? counts.synced > 0 ? "ok" : "none"
+      : counts.synced === 0
+        ? "never"
+        : counts.failedAfter >= RULES.noSyncMinCalls
+          ? "stopped"
+          : "some";
+  return { ...counts, state };
+}
+
+export function syncStateText(s: SyncState, now: number): string {
+  const since = s.firstCallAt ? `since its first stored call, ${istLabel(s.firstCallAt)}` : "in the stored calls";
+  switch (s.state) {
+    case "never":
+      return `Never synced: none of its ${n(s.failed, "failed call")} ${since} reached the CRM. Usually setup: the integration or the agent's mapping in the CRM`;
+    case "stopped":
+      return `Stopped syncing: its calls reached the CRM until ${istLabel(s.lastSyncCallAt!)} (${ageText(now - Date.parse(s.lastSyncCallAt!))} ago); all ${n(s.failedAfter, "call")} sent since failed. Look for what changed then`;
+    case "some":
+      return `Syncs, but some calls fail: ${s.failed} of ${s.failed + s.synced} sent calls failed ${since}; the last call that reached the CRM was made ${istLabel(s.lastSyncCallAt!)}. Usually those calls' data`;
+    case "ok":
+      return `Every sent call ${since} reached the CRM (${n(s.synced, "call")})`;
+    default:
+      return "No stored call has been sent to the CRM";
+  }
+}
+
+// Puts the sync state on the CRM issues among `issues`, with a line of evidence saying it.
+export function withSyncState(issues: Issue[], state: SyncState | undefined, now: number): Issue[] {
+  if (!state || state.state === "none") return issues;
+  return issues.map((i) =>
+    issueModule(i.kind) === "crm" && i.kind !== "account_no_integration" ? { ...i, sync: state, evidence: [syncStateText(state, now), ...i.evidence] } : i,
+  );
+}
 
 // Platform ids are cuids, but an issue id must stay within ISSUE_ID.
 const slug = (id: string) => id.toLowerCase().replace(/[^a-z0-9]/g, "_").slice(0, 36);
@@ -1152,6 +1200,7 @@ export type LicenseHealth = {
   lastCallAt: string | null;
   pulse: Pulse;
   seat: Seat;
+  sync: SyncState | undefined;
 };
 
 export type FleetLicenseContext = {
@@ -1402,10 +1451,12 @@ export function licenseHealth(input: LicenseInput, now: number): LicenseHealth[]
       });
     }
 
+    const sync = syncStateOf(linked?.counts);
     return {
       license,
       status: "healthy",
-      issues,
+      issues: withSyncState(issues, sync, now),
+      sync,
       learning,
       windowDays,
       baselineSince,
@@ -1460,6 +1511,17 @@ export function finishLicense(h: LicenseHealth, fleet: FleetLicenseContext, now:
   return { ...h, issues, status };
 }
 
+// How the phones behind a rolled-up CRM issue sync: "1 never synced, 2 stopped, 3 fail on some calls".
+function syncMix(list: Issue[]): string[] {
+  const count = (k: SyncStateKind) => list.filter((i) => i.sync?.state === k).length;
+  const parts = [
+    count("never") && `${count("never")} never synced`,
+    count("stopped") && `${count("stopped")} stopped syncing`,
+    count("some") && `${count("some")} fail on some calls`,
+  ].filter(Boolean);
+  return parts.length ? [`Of these phones: ${parts.join(", ")}`] : [];
+}
+
 // When most of a client's licenses share a problem, the cause is likely shared, so it's raised once as
 // a client issue and the license issues are marked rolled up. Its rows are the affected phones' only.
 export function rollUp(clientId: string, licenses: LicenseHealth[], now: number): { issues: Issue[]; licenses: LicenseHealth[] } {
@@ -1476,7 +1538,11 @@ export function rollUp(clientId: string, licenses: LicenseHealth[], now: number)
     const base = issue({ scope: "client", clientId, licenseId: null }, kind, worst.level, `${worst.title}: ${list.length} of ${licenses.length} phones`, now, {
       impact,
       times: [],
-      evidence: [`${list.length} of ${licenses.length} licenses show this, so the cause is likely shared: the webhook, an account limit or a settings change`, ...worst.evidence],
+      evidence: [
+        `${list.length} of ${licenses.length} licenses show this, so the cause is likely shared: the webhook, an account limit or a settings change`,
+        ...syncMix(list),
+        ...worst.evidence.filter((e) => !worst.sync || e !== syncStateText(worst.sync, now)),
+      ],
       samples: worst.samples,
       drill: worst.drill && { ...worst.drill, licenses: list.map((i) => i.licenseId!).join(",") },
     });

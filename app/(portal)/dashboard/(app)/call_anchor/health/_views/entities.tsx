@@ -20,13 +20,13 @@ import {
 } from "@/lib/callanchor/health";
 import type { TimeRange } from "@/lib/callanchor/range";
 import { RangePicker as RangeDropdown, reachVsText, vsText } from "../range-ui";
-import { MODULES, RULES, issueModule, type CallStage, type IssueModule, type SeatState } from "@/lib/callanchor/issues";
+import { MODULES, RULES, issueModule, type CallStage, type IssueModule, type SeatState, type SyncStateKind } from "@/lib/callanchor/issues";
 import { HEALTH_PATH, requireCallAnchorSession, showInternal } from "@/lib/callanchor/session";
 import { inputClass, secondaryButtonClass } from "@/components/ui";
 import { DAY_STATES, ISSUE_LEVELS, LEVELS, TRENDS, ago, callHref, clientHref, formatTime, int, issueHref, itemsHref, licenseHref, severityTone, type Tone } from "../format";
 import { MenuLayout, type MenuGroup } from "../FilterMenu";
 import { Hero, MetricRing, PctRing, signalHue, type HeroKpi, type IconName } from "../ui";
-import { JourneyDots, LoadingNote, Section, Table, issueLinks, rowLinkClass, td } from "../parts";
+import { JourneyDots, LoadingNote, Section, SyncTag, Table, issueLinks, rowLinkClass, td } from "../parts";
 
 // One view, the entity changing (owner, 2026-11-13): Issues, Clients, Licenses and Devices each list
 // one row per entity with the same core columns: Health as a chip on the name (its level on hover),
@@ -334,6 +334,15 @@ function SearchBox({ path, query, placeholder }: { path: string; query: Query; p
 // ---- Rows per entity ----
 
 type Ctx = { now: number; range: TimeRange; scoped: boolean };
+// The Licenses tab's CRM sync filter (owner, 2026-11-19): which phones never reached the CRM, stopped,
+// or fail on some calls. Judged on every stored call, whatever the range.
+const SYNC_OPTIONS: { value: SyncStateKind; label: string; tone: Tone }[] = [
+  { value: "never", label: "Never synced", tone: "red" },
+  { value: "stopped", label: "Stopped syncing", tone: "red" },
+  { value: "some", label: "Some calls fail", tone: "amber" },
+  { value: "ok", label: "All synced", tone: "green" },
+  { value: "none", label: "Nothing sent", tone: "slate" },
+];
 const callsDrill = (stage: CallStage, extra: Record<string, string> = {}): Drill => ({ kind: "calls", stage, ...extra });
 
 export function IssueRows({ rows, ctx }: { rows: IssueEntity[]; ctx: Ctx }) {
@@ -358,6 +367,7 @@ export function IssueRows({ rows, ctx }: { rows: IssueEntity[]; ctx: Ctx }) {
                   {issue.scope === "fleet" ? " · fleet-wide" : ""}
                   {r.rolledUp ? " · shared by the client's phones" : ""}
                   {issue.newSinceVisit && <span className="ml-1.5 rounded bg-indigo-100 px-1.5 py-0.5 font-medium text-indigo-800">New</span>}
+                  {issue.sync && <span className="mt-1 block"><SyncTag sync={issue.sync} /></span>}
                 </>
               }
             />
@@ -459,6 +469,7 @@ export function LicenseRows({ rows, ctx }: { rows: LicenseEntity[]; ctx: Ctx }) 
                   <p className="whitespace-nowrap">{r.agentName ?? (r.seat.state === "unassigned" ? "Unassigned" : null)}</p>
                   <CallsLine stats={r.stats} prev={r.prev} lastCallAt={r.lastCallAt} now={now} href={items("all")} range={range} />
                   {r.learning && <NewPhone learning={r.learning} />}
+                  {r.sync && <span className="mt-1 block"><SyncTag sync={r.sync} /></span>}
                 </>
               }
             />
@@ -719,6 +730,11 @@ async function EntityBody({ entity, query, clientId, range }: { entity: Entity; 
             { value: "yes", label: "Made calls", tone: "green", test: (r) => r.stats.calls > 0 },
             { value: "none", label: "No calls", tone: "slate", test: (r) => r.stats.calls === 0 },
           ],
+        },
+        {
+          key: "sync",
+          title: "CRM sync, all stored calls",
+          options: SYNC_OPTIONS.map((o) => ({ ...o, test: (r: LicenseEntity) => r.sync?.state === o.value })),
         },
         { key: "device", title: "Device", options: devices.map((d) => ({ value: d, label: d, test: (r: LicenseEntity) => r.device === d })) },
       ],

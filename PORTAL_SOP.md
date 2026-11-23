@@ -36,9 +36,12 @@ Rules already established in this repo.
   `members.apps` (owner, 2026-11-16). The dashboard and header list only a member's apps; others
   return 404 (`requireApp` in `lib/auth.ts`). Board has no login of its own; it links a portal
   member to a Board member by email. See README "Apps and access".
-- Data auto-syncs on a visit at most every 5 minutes; the Refresh button (top right of the health
+- Data auto-syncs on a visit at most every 30 minutes; the Refresh button (top right of the health
   bar) pulls at once, at most once in 30 seconds per scope, checked in the browser and on the server
-  (owner, 2026-11-13).
+  (owner, 2026-11-13; 5 minutes raised to 30 on 2026-11-23). Clicks don't re-read the database:
+  pages reuse their kept data until a pull finishes, a client is marked internal, settings are
+  saved, or it's 30 minutes old (`cached` and `dataVersion` in `lib/callanchor/health.ts`), and the
+  browser keeps visited pages 5 minutes (`staleTimes` in `next.config.ts`) (owner, 2026-11-23).
 - Detailed data (system logs, CRM callouts, calls) is kept 15 days. Snapshots are kept 30 days: the
   daily counts per client and phone (`ca_daily`, saved before calls are pruned, so 30-day strips keep
   working), phone and integration change history, and portal events (owner, 2026-11-13). Lists of
@@ -288,6 +291,10 @@ Rules already established in this repo.
   recorded", whatever its length. But a 0-second call isn't fine by itself: a CRM rejection stays a
   failure and an answered call whose recording didn't arrive stays a problem. `isUnconnected` and
   `addToJourney` in `lib/callanchor/issues.ts`.
+- Every CRM failure of a phone or client says whether it never synced, stopped after syncing, or
+  fails on some calls, judged on every stored call (owner, 2026-11-19). The state shows as a chip
+  wherever the failure shows, and the phone's synced calls are always one click from its failed ones.
+  `syncStateOf` in `lib/callanchor/issues.ts`.
 - Hidden CallAnchor errors are named for what they are (owner, 2026-11-19): a callout with no HTTP
   code whose error starts with CallAnchor's own "OAuth token request failed" is a CRM sign-in
   failure, not an outage (`isSignInFailure` in `lib/callanchor/labels.ts`); a recording the phone
@@ -373,6 +380,8 @@ Agent proposals awaiting the owner's decision. Newest first.
 
 | Date | Recommendation | Why | Status |
 | --- | --- | --- | --- |
+| 2026-11-23 | Point local dev's `.env.local` `DATABASE_URL` at Supabase Mumbai, check Vercel's Production/Preview `DATABASE_URL` is Supabase too, then retire the Neon project `cid-autopsy-sin` (or leave it idle) | Neon emailed on 19 Nov: 4.1 GB of its 5 GB monthly network transfer used. Its data is only 95 MB and all its history (WAL) ever is 476 MB, so it's reads, not size: each fleet visit reads ~6.4 MB of calls, plus the 13 Nov copy to Supabase. `.env.local` still points at Neon, and Neon got writes on 23 Nov | Awaiting owner |
+| 2026-11-23 | A full call journey, initiation to synced: 0 phone ready (logged in, permissions, recording on, app version) → 1 call made (SIM registered, type, connected) → 2 caught by the app → 3 recording (saved on phone, processed, upload started, uploaded, verified) → 4 disposition (filled, late, contradicts the call) → 5 ingested to portal → 6 sent to CRM (due, sent, which event) → 7 accepted (2xx, 4xx data match, sign-in, unreachable, duplicate, late) → 8 after sync (CRM record ids back, recording removed from S3). Plus time spent at each step | Owner's draft had Call logs, SIM, Disposition, Recording and Portal sync. Disposition and SIM aren't on the journey today; steps 0, 2's "app missed the call", 8 and the timings need data CallAnchor may not expose | Awaiting owner |
 | 2026-11-19 | Two agent sessions in this checkout: stage files only in the same command as the commit, never ahead of it | Another session's commit swept up a staged `git rm` of `RangeLink.tsx` without the matching edit, and its production deploy failed (`b8fbf8a`); the next commit fixed it | Awaiting owner |
 | 2026-11-19 | Before a deploy, end dev servers or scripts left connected to the shared database | During a check, 7 queries had sat "active, waiting on the client" for 9 minutes; a deploy's migration (`ALTER TABLE ca_calls`) waits behind them, and queries queue behind it | Awaiting owner |
 | 2026-11-19 | Raise with CallAnchor: the delete-recording-from-S3-after-CRM-sync step fails on every call (IAM user lacks `s3:DeleteObject`), logged at info only, so recordings are never removed after sync. Also: 36 retention purges fail because the call record is already gone (harmless, but shown as errors) | 1,954 logs, 1,925 of the 1,926 calls synced with a recording | Health flag built (warning, owner 2026-11-19); raising with CallAnchor awaits owner |
@@ -402,6 +411,8 @@ Agreed changes. Newest first. Status is Planned, In progress or Done.
 
 | Date | Change | Status | Link |
 | --- | --- | --- | --- |
+| 2026-11-23 | Page loads stop re-reading the database: kept page data is recomputed only when a pull finishes, a flag or setting changes, or after 30 minutes (was any read 5 s after the last); client and phone pages kept too; auto-pull every 30 minutes (was 5); no page refreshes mid-pull; browser router cache 5 minutes (was 30 s) | Done, types and lint pass; not yet viewed signed in; not committed | `lib/callanchor/health.ts`, `lib/callanchor/store.ts`, `health/Progress.tsx`, `next.config.ts` |
+| 2026-11-19 | CRM sync state per phone and client, over every stored call: Never synced, Stopped (3+ failed calls since the last synced one), Some fail, All synced. A chip on CRM issue rows (Issues tab, issue lists) and Licenses rows; a "CRM sync, all stored calls" filter on Licenses; a first line of evidence on each CRM issue (a rolled-up issue counts its phones by state); a "CRM sync history" section on the phone page (first and last synced call, failing since, synced and failed counts, 15-day strip, links to both sets of calls and the last complete call); the same chip and links above a phone's calls list. On 19 Nov: 1 never, 2 stopped, 11 some fail, 34 all synced | Done, builds, typechecks and lints; SQL checked read-only; not yet viewed signed in; not pushed | `syncStateOf` and `withSyncState` in `lib/callanchor/issues.ts`, `readSyncCounts` in `lib/callanchor/store.ts`, `SyncTag` in `health/parts.tsx`, license page, `PhoneSync` in `health/_views/items.tsx` |
 | 2026-11-19 | Migrations wait at most 20 s for a table lock (`SET LOCAL lock_timeout`, per statement), retry 4 times, then fail the build naming the sessions over a minute old. The re-read deploy hung 6 minutes in `migrate.mjs` behind 7 orphaned page queries (ClientRead since 10:06 UTC) and was cancelled | Done, lints; pushed 2026-11-19 after the orphaned sessions closed on their own | `scripts/migrate.mjs` |
 | 2026-11-19 | Hidden errors: Salesforce "OAuth token request failed" with no HTTP code counts as "CRM is rejecting the sign-in" (9 callouts, 1 client; was "CRM isn't responding"); "Phone couldn't save the recording" names the phone's reason (Google Phone app didn't record: 35 calls, 2 clients; no file on the phone: 58; skipped by policy: 1); retention purges of an already-gone record are info (all 36) | Done in code, typechecks and lints; SQL checked read-only. Calls and logs re-read on the next deploy (`READ_VERSIONS` calls 2, logs 2). Not pushed (owner: commit only) | `labels.ts`, `issues.ts`, `store.ts`, `db/schema.sql` |
 | 2026-11-19 | Next.js 16.4.3 → 16.4.6 (security advisory), `next` and `eslint-config-next` | Done: merged into main and pushed 2026-11-19 (`250f5fe`); typecheck and build pass, lint unchanged | `package.json` |
@@ -456,6 +467,26 @@ Agreed changes. Newest first. Status is Planned, In progress or Done.
 
 One line per piece of feedback, newest first: date, what the owner said, and what changed.
 
+- 2026-11-23: Asked to optimise page loads: a click shouldn't reload data, only once in 30 minutes
+  or on Refresh, or a better way. Built a data-driven version of that: pages recompute only when a
+  pull brought new data or a flag or setting changed (or after 30 minutes), auto-pull every 30
+  minutes, and the browser keeps pages 5 minutes. Updated the auto-sync rule.
+- 2026-11-23: Asked whether the Neon DB is really over 4 GB. It isn't: Neon's alert is network
+  transfer (4.1 of 5 GB a month), not storage. The database is 95 MB, ca_system_logs the biggest at
+  59 MB. Local dev still reads from Neon. Recommended moving local to Supabase and retiring Neon.
+- 2026-11-23: Asked for a mail to the CallAnchor dev team requesting every device-side event per
+  license and client, with device permissions both as errors on the call journey and as a
+  per-license permission snapshot. Reason given: today we only see a call once it reaches the
+  CallAnchor portal; what happened on the phone means a call or screenshots from the customer, which
+  doesn't scale. Mail drafted; nothing built. Owner then said: ask for a dashboard on the CallAnchor
+  portal, not APIs; APIs are requested separately. Mail redrafted.
+- 2026-11-23: Shared a draft of journey stages (Call logs with SIM registered, Disposition, Recording,
+  Portal sync) and asked what else a full initiation-to-synced journey needs. Proposed nine steps in
+  Recommendations; nothing built.
+
+- 2026-11-19: Said a license failure doesn't show whether the phone never synced or only some calls
+  failed, and asked how to show it. Checked the store (1 never, 2 stopped, 11 some fail) and proposed
+  a per-license sync state. Owner said "ok": built all four parts and a Licenses filter; recorded the rule.
 - 2026-11-19: Asked whether everything was synced, then "need everything merged". Main matched GitHub
   (the other session pushed my commits); merged the Next.js 16.4.6 upgrade, built, pushed.
 - 2026-11-19: Told the agent to clear the stuck sessions itself and to consider the other windows'

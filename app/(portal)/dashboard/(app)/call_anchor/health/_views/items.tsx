@@ -5,20 +5,22 @@ import { notFound } from "next/navigation";
 import { customBounds, ISSUE_ID, ITEMS_PER_PAGE as CALLS_PER_PAGE, loadCallItems, loadIssue, rangeFrom } from "@/lib/callanchor/health";
 import type { TimeRange } from "@/lib/callanchor/range";
 import { RangePicker } from "../range-ui";
-import { isCallStage, JOURNEY_STEPS, stageTitle, type CallStage, type JourneyKey } from "@/lib/callanchor/issues";
+import { isCallStage, JOURNEY_STEPS, stageTitle, syncStateOf, syncStateText, type CallStage, type JourneyKey } from "@/lib/callanchor/issues";
 import { HEALTH_PATH, requireCallAnchorSession, showInternal } from "@/lib/callanchor/session";
 import {
   ITEMS_PER_PAGE,
   readCalloutPage,
   readClientNames,
   readLicense,
+  readLastSyncs,
   readLogPage,
   readStoreStatus,
+  SYNC,
   type CalloutFilter,
   type LogFilter,
 } from "@/lib/callanchor/store";
 import { ago, callHref, clientHref, formatTime, httpTone, int, licenseHref, severityTone, toneBadge } from "../format";
-import { IssuePanel, Json, LoadingNote, Table, rowLinkClass, td } from "../parts";
+import { IssuePanel, ItemLink, Json, LoadingNote, SyncTag, Table, rowLinkClass, td } from "../parts";
 import { secondaryButtonClass } from "@/components/ui";
 
 // Every row behind a flag, count or error on the health pages, one per line for debugging. Read
@@ -222,6 +224,12 @@ export async function ItemsView({ query, clientId }: { query: Query; clientId: s
         ))}
       </div>
 
+      {phone && (kind === "calls" || kind === "syncs") && (
+        <Suspense fallback={null}>
+          <PhoneSync licenseId={phone.licenseId} clientId={phone.clientId} root={root} />
+        </Suspense>
+      )}
+
       <Suspense key={path} fallback={<LoadingNote text="Reading the stored items…" />}>
         {kind === "syncs" && <SyncItems filter={{ ...calloutFilter(filters, client), hideInternal }} range={range} page={page} names={names} href={href} />}
         {kind === "logs" && <LogItems filter={{ ...filters, clientId: client, problems: filters.problems === "1", hideInternal }} range={range} page={page} names={names} href={href} />}
@@ -229,6 +237,31 @@ export async function ItemsView({ query, clientId }: { query: Query; clientId: s
       </Suspense>
       </div>
       </div>
+    </div>
+  );
+}
+
+// One phone's CRM sync state above its rows, with its synced and failed calls side by side, so a
+// failure can be told apart from a phone that never synced (owner, 2026-11-19).
+async function loadPhoneSync(clientId: string, licenseId: string) {
+  const last = await readLastSyncs(clientId);
+  return { sync: syncStateOf(last.licenses.get(licenseId)?.counts), now: Date.now() };
+}
+
+async function PhoneSync({ licenseId, clientId, root }: { licenseId: string; clientId: string; root: string }) {
+  const { sync, now } = await loadPhoneSync(clientId, licenseId);
+  if (!sync || sync.state === "none") return null;
+  const calls = (stage: CallStage) => `${root}/items?${new URLSearchParams({ kind: "calls", stage, license: licenseId, range: String(SYNC.retainDays) })}`;
+  return (
+    <div className="mt-3 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm">
+      <div className="flex flex-wrap items-center gap-2">
+        <SyncTag sync={sync} showOk />
+        <span className="text-slate-700">{syncStateText(sync, now)}.</span>
+      </div>
+      <p className="mt-1 flex flex-wrap gap-x-4 text-xs">
+        <ItemLink href={calls("delivered")}>This phone&apos;s calls that reached the CRM ({sync.synced.toLocaleString("en-IN")})</ItemLink>
+        <ItemLink href={calls("failed")}>Its calls whose sync failed ({sync.failed.toLocaleString("en-IN")})</ItemLink>
+      </p>
     </div>
   );
 }
