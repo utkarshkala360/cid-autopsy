@@ -380,7 +380,7 @@ Agent proposals awaiting the owner's decision. Newest first.
 
 | Date | Recommendation | Why | Status |
 | --- | --- | --- | --- |
-| 2026-11-23 | Finish the move to Supabase Mumbai: copy Neon's current data to Supabase again (the 13 Nov copy is 10 days old), point `DATABASE_URL` (Production, Preview, Development and `.env.local`) at `SB_POSTGRES_URL`, redeploy, then retire the Neon project `cid-autopsy-sin` | Checked 23 Nov: every Vercel environment's `DATABASE_URL` is still Neon Singapore, while functions run in `bom1` (Mumbai), so every production query crosses to Singapore and counts as Neon public transfer (4.1 of 5 GB by 19 Nov). The database is only 95 MB | Awaiting owner |
+| 2026-11-23 | Finish the move to Supabase Mumbai: copy Neon's current data to Supabase again (the 13 Nov copy is 10 days old), point `DATABASE_URL` (Production, Preview, Development and `.env.local`) at `SB_POSTGRES_URL`, redeploy, then retire the Neon project `cid-autopsy-sin` | Checked 23 Nov: every Vercel environment's `DATABASE_URL` is still Neon Singapore, while functions run in `bom1` (Mumbai), so every production query crosses to Singapore and counts as Neon public transfer (4.1 of 5 GB by 19 Nov). The database is only 95 MB. Owner chose to finish the cutover (23 Nov), but it's blocked: the Supabase project `cid-autopsy-bom` no longer exists (its pooler says "tenant/user not found", its domain is NXDOMAIN), so nothing changed; it needs restoring or a new one provisioned | Blocked on owner |
 | 2026-11-23 | A full call journey, initiation to synced: 0 phone ready (logged in, permissions, recording on, app version) → 1 call made (SIM registered, type, connected) → 2 caught by the app → 3 recording (saved on phone, processed, upload started, uploaded, verified) → 4 disposition (filled, late, contradicts the call) → 5 ingested to portal → 6 sent to CRM (due, sent, which event) → 7 accepted (2xx, 4xx data match, sign-in, unreachable, duplicate, late) → 8 after sync (CRM record ids back, recording removed from S3). Plus time spent at each step | Owner's draft had Call logs, SIM, Disposition, Recording and Portal sync. Disposition and SIM aren't on the journey today; steps 0, 2's "app missed the call", 8 and the timings need data CallAnchor may not expose | Awaiting owner |
 | 2026-11-19 | Two agent sessions in this checkout: stage files only in the same command as the commit, never ahead of it | Another session's commit swept up a staged `git rm` of `RangeLink.tsx` without the matching edit, and its production deploy failed (`b8fbf8a`); the next commit fixed it | Awaiting owner |
 | 2026-11-19 | Before a deploy, end dev servers or scripts left connected to the shared database | During a check, 7 queries had sat "active, waiting on the client" for 9 minutes; a deploy's migration (`ALTER TABLE ca_calls`) waits behind them, and queries queue behind it | Awaiting owner |
@@ -467,6 +467,9 @@ Agreed changes. Newest first. Status is Planned, In progress or Done.
 
 One line per piece of feedback, newest first: date, what the owner said, and what changed.
 
+- 2026-11-23: Said go ahead: pushed the caching change (`dcb996f`). Found production still on Neon
+  Singapore in every environment; owner chose to finish the Supabase cutover, but the Supabase
+  project is gone, so nothing was switched.
 - 2026-11-23: Asked to optimise page loads: a click shouldn't reload data, only once in 30 minutes
   or on Refresh, or a better way. Built a data-driven version of that: pages recompute only when a
   pull brought new data or a flag or setting changed (or after 30 minutes), auto-pull every 30
