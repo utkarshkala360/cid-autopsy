@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, useTransition } from "react";
 import { usePathname, useRouter } from "next/navigation";
 
 const BASE = "/dashboard/call_anchor/health";
@@ -29,7 +29,7 @@ const markDone = (scope: string) => {
 };
 
 type Failure = { label: string; error: string };
-type Status = { scope: string; running: boolean; startedAt: string; finishedAt: string | null; total: number; done: number; current: string | null; failures: Failure[] };
+type Status = { scope: string; running: boolean; startedAt: string; finishedAt: string | null; total: number; done: number; current: string | null; failures: Failure[]; pulledAt: string | null };
 type PullState =
   | { phase: "idle" }
   | { phase: "pulling"; done: number; total: number; current: string | null; failures: Failure[] }
@@ -42,12 +42,28 @@ const job = {
   state: { phase: "idle" } as PullState,
   following: false,
   asked: new Map<string, number>(),
+  // When the data on screen was pulled, per scope (null: never). Known from the server's job record.
+  pulledAt: new Map<string, string | null>(),
+  // A pull has ended and the page is being fetched again: what's on screen is still the old data.
+  applying: false,
+  // Bumped on every change, as the snapshot components re-render on.
+  rev: 0,
   listeners: new Set<() => void>(),
-  set(next: PullState) {
-    this.state = next;
+  notify() {
+    this.rev++;
     for (const l of this.listeners) l();
   },
+  set(next: PullState) {
+    this.state = next;
+    this.notify();
+  },
 };
+// What a status says about when a scope's data is from.
+const learn = (scope: string, status: Status | null) => {
+  job.pulledAt.set(scope, status?.pulledAt ?? null);
+  job.notify();
+};
+const useJob = () => useSyncExternalStore(subscribe, () => job.rev, () => job.rev);
 const subscribe = (l: () => void) => {
   job.listeners.add(l);
   return () => job.listeners.delete(l);
@@ -55,7 +71,7 @@ const subscribe = (l: () => void) => {
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const query = (clientId: string | null) => (clientId ? `?client=${encodeURIComponent(clientId)}` : "");
 
-async function follow(clientId: string | null, refresh: () => void) {
+async function follow(clientId: string | null, refresh: Refresh) {
   if (job.following) return;
   job.following = true;
   try {
@@ -66,6 +82,7 @@ async function follow(clientId: string | null, refresh: () => void) {
       const { status } = (await res.json()) as { status: Status | null };
       if (!status) break;
       if (status.running) {
+        learn(clientId ?? "fleet", status);
         // The page shows the new data once the pull ends: the server recomputes pages only then, so
         // refreshing while it runs would show the same numbers (owner, 2026-11-23).
         job.set({ phase: "pulling", done: status.done, total: status.total, current: status.current, failures: status.failures });
@@ -74,9 +91,10 @@ async function follow(clientId: string | null, refresh: () => void) {
       const seconds = status.finishedAt ? Math.round((Date.parse(status.finishedAt) - Date.parse(status.startedAt)) / 1000) : 0;
       job.set({ phase: "finished", total: status.total, failures: status.failures, seconds });
       markDone(status.scope);
-      refresh();
-      // The server recomputes from the new data after that read; show the result once it's ready.
-      setTimeout(refresh, 8_000);
+      // The page now fetches the new data; until it arrives, what's on screen is the old (owner,
+      // 2026-11-25). The time it's from moves on only once the new page is shown (see `refresh`).
+      if (status.done > 0) apply(refresh, clientId ?? "fleet", status.pulledAt);
+      else learn(clientId ?? "fleet", status);
       break;
     }
   } catch {
@@ -87,7 +105,44 @@ async function follow(clientId: string | null, refresh: () => void) {
 }
 
 type StartState = "started" | "running" | "nothing" | "cooldown";
-async function start(clientId: string | null, verifyHref: string, refresh: () => void, force = false): Promise<StartState | null> {
+// Every server checks for new data at most 3 s apart (VERSION_CHECK_MS in lib/callanchor/health.ts),
+// so the page is fetched again just after that, and the server answers with the new numbers.
+const APPLY_DELAY_MS = 3_500;
+type Refresh = (then?: () => void) => void;
+function apply(refresh: Refresh, scope: string, pulledAt: string | null) {
+  job.applying = true;
+  job.notify();
+  setTimeout(
+    () =>
+      refresh(() => {
+        job.applying = false;
+        job.pulledAt.set(scope, pulledAt);
+        // A fleet pull covers every client.
+        if (scope === "fleet" && pulledAt) for (const [s, at] of job.pulledAt) if (!at || at < pulledAt) job.pulledAt.set(s, pulledAt);
+        job.notify();
+      }),
+    APPLY_DELAY_MS,
+  );
+}
+
+// router.refresh inside a transition: the old page stays up until the new one is ready, then `then`.
+function useRefresh(): Refresh {
+  const router = useRouter();
+  const [pending, startTransition] = useTransition();
+  const after = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    if (pending || !after.current) return;
+    const then = after.current;
+    after.current = null;
+    then();
+  }, [pending]);
+  return (then) => {
+    if (then) after.current = then;
+    startTransition(() => router.refresh());
+  };
+}
+
+async function start(clientId: string | null, verifyHref: string, refresh: Refresh, force = false): Promise<StartState | null> {
   const scope = clientId ?? "fleet";
   job.asked.set(scope, Date.now());
   try {
@@ -101,9 +156,11 @@ async function start(clientId: string | null, verifyHref: string, refresh: () =>
     }
     if (body.state === "nothing" || body.state === "cooldown") {
       markDone(scope);
-      if (force) refresh();
+      if (force) refresh(() => learn(scope, body.status ?? null));
+      else learn(scope, body.status ?? null);
       return body.state;
     }
+    if (body.status) learn(scope, body.status);
     if (body.status?.running) job.set({ phase: "pulling", done: body.status.done, total: body.status.total, current: body.status.current, failures: body.status.failures });
     void follow(clientId, refresh);
     return body.state ?? null;
@@ -128,9 +185,10 @@ const MANUAL_COOLDOWN_MS = 30_000;
 // own 30-second check still holds.
 let lastManualAt = 0;
 export function RefreshButton({ verifyHref }: { verifyHref: string }) {
-  const router = useRouter();
+  const refresh = useRefresh();
   const { clientId } = usePullScope();
-  const state = useSyncExternalStore(subscribe, () => job.state, () => job.state);
+  useJob();
+  const state = job.state;
   const [lastAt, setLastAt] = useState(() => lastManualAt);
   const [now, setNow] = useState(() => lastManualAt);
   const [note, setNote] = useState<string | null>(null);
@@ -147,14 +205,14 @@ export function RefreshButton({ verifyHref }: { verifyHref: string }) {
     return () => clearTimeout(t);
   }, [note]);
 
-  const pulling = state.phase === "pulling";
+  const pulling = state.phase === "pulling" || job.applying;
   const disabled = pulling || waitMs > 0;
   const click = async () => {
     const at = Date.now();
     lastManualAt = at;
     setLastAt(at);
     setNow(at);
-    const result = await start(clientId, verifyHref, () => router.refresh(), true);
+    const result = await start(clientId, verifyHref, refresh, true);
     if (result === "nothing") setNote("Already up to date");
     else if (result === "cooldown") setNote("Pulled under 30 s ago");
     else if (result === "running") setNote("A pull is already running");
@@ -183,10 +241,12 @@ export function RefreshButton({ verifyHref }: { verifyHref: string }) {
 // (owner, 2026-11-13). Fleet pages pull every client; a client's pages pull only that client. The
 // page underneath already shows the stored data and stays usable throughout.
 export function PullProgress({ verifyHref }: { verifyHref: string }) {
-  const router = useRouter();
+  const refresh = useRefresh();
   const { clientId, scope } = usePullScope();
-  const state = useSyncExternalStore(subscribe, () => job.state, () => job.state);
+  useJob();
+  const state = job.state;
   const [open, setOpen] = useState(false);
+  const now = useNow();
 
   useEffect(() => {
     // A pull being followed carries on, whatever page it was started from; a fleet pull covers every
@@ -195,12 +255,14 @@ export function PullProgress({ verifyHref }: { verifyHref: string }) {
     const stored = readDone();
     const recent = (s: string) => Date.now() - Math.max(job.asked.get(s) ?? 0, stored[s] ?? 0) < COOLDOWN_MS;
     if (recent(scope) || recent("fleet")) return;
-    void start(clientId, verifyHref, () => router.refresh());
-  }, [scope, clientId, verifyHref, router]);
+    void start(clientId, verifyHref, refresh);
+    // `refresh` is new each render; the pull is asked for once per scope.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scope, clientId, verifyHref]);
 
   // The "finished" note fades after a few seconds unless something failed.
   useEffect(() => {
-    if (state.phase !== "finished" || state.failures.length) return;
+    if (state.phase !== "finished" || state.failures.length || job.applying) return;
     const t = setTimeout(() => job.set({ phase: "idle" }), 5000);
     return () => clearTimeout(t);
   }, [state]);
@@ -208,6 +270,16 @@ export function PullProgress({ verifyHref }: { verifyHref: string }) {
   if (state.phase === "idle") return null;
   const failed = state.failures.length;
   const box = "fixed bottom-4 right-4 z-40 w-72 rounded-xl border bg-white/95 px-3 py-2 text-xs shadow-lg backdrop-blur";
+  if (state.phase === "finished" && job.applying) {
+    return (
+      <div role="status" className={`${box} border-indigo-200 text-slate-700`}>
+        <span className="inline-flex items-center gap-1.5">
+          <span aria-hidden className="h-2 w-2 animate-pulse rounded-full bg-indigo-500" />
+          Pulled. Loading the new numbers; the page still shows the old ones.
+        </span>
+      </div>
+    );
+  }
   if (state.phase === "finished") {
     return (
       <div role="status" className={`${box} ${failed ? "border-amber-200 text-amber-900" : "border-emerald-200 text-emerald-800"}`}>
@@ -236,6 +308,7 @@ export function PullProgress({ verifyHref }: { verifyHref: string }) {
       <div className="mt-1.5 h-1 overflow-hidden rounded-full bg-indigo-50">
         <div className="h-1 rounded-full bg-indigo-600 transition-all duration-500" style={{ width: `${Math.max(3, percent)}%` }} />
       </div>
+      <p className="mt-1.5 text-slate-600">{dataNote(job.pulledAt.get(scope), now)}</p>
       {open && (
         <p className="mt-1.5 text-slate-500">
           {state.done} of {state.total} streams{state.current ? ` · now: ${state.current}` : ""}
@@ -243,6 +316,93 @@ export function PullProgress({ verifyHref }: { verifyHref: string }) {
       )}
       {failed > 0 && <FailureList failures={state.failures} live />}
     </div>
+  );
+}
+
+// Older than the 30-minute auto-sync, data is called out as old.
+const OLD_MS = COOLDOWN_MS;
+// Ticks every 30 s, so "4 min ago" keeps moving.
+function useNow() {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 30_000);
+    return () => clearInterval(t);
+  }, []);
+  return now;
+}
+function ago(at: string, now: number) {
+  const min = Math.max(0, Math.floor((now - Date.parse(at)) / 60_000));
+  if (min < 1) return "just now";
+  if (min < 60) return `${min} min ago`;
+  const h = Math.floor(min / 60);
+  if (h < 48) return `${h} h ago`;
+  return `${Math.floor(h / 24)} days ago`;
+}
+const clock = (at: string) => new Date(at).toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+function dataNote(pulledAt: string | null | undefined, now: number) {
+  if (pulledAt === undefined) return "The page shows the data stored before this update.";
+  if (pulledAt === null) return "Nothing was pulled before: the page fills in as this finishes.";
+  return `The page shows data from ${ago(pulledAt, now)} (${clock(pulledAt)}) until this finishes.`;
+}
+
+// How old the data on screen is, in the health bar beside Refresh (owner, 2026-11-25: until new data
+// arrives there was no sign the page was showing old data). Grey while it's within the 30-minute
+// auto-sync, amber once older or never pulled, with "updating" while a pull runs; "Loading new
+// numbers" from a pull's end until the page has been fetched again.
+export function DataAge() {
+  const refresh = useRefresh();
+  const { clientId, scope } = usePullScope();
+  useJob();
+  const now = useNow();
+
+  // The time comes with every pull the page asks for; a page that didn't ask (pulled recently) reads
+  // it. If it's newer than what this tab last knew, another tab or member pulled since: fetch again.
+  useEffect(() => {
+    let live = true;
+    void fetch(`${API}${query(clientId)}`, { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((body: { status: Status | null } | null) => {
+        if (!live || !body || job.applying) return;
+        const known = job.pulledAt.get(scope);
+        const at = body.status?.pulledAt ?? null;
+        if (known && at && at > known && !job.following) apply(refresh, scope, at);
+        else learn(scope, body.status);
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+    // Once per scope; `refresh` is new each render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scope, clientId]);
+
+  const pulledAt = job.pulledAt.get(scope);
+  const pulling = job.state.phase === "pulling";
+  if (job.applying) {
+    return <Chip tone="indigo" pulse text="Loading new numbers…" tip="A pull just finished. The page still shows the old numbers until the new ones arrive." />;
+  }
+  if (pulledAt === undefined) return null;
+  if (pulledAt === null) {
+    return <Chip tone="amber" pulse={pulling} text={pulling ? "Not pulled yet · updating" : "Not pulled yet"} tip="Nothing has been pulled from CallAnchor for this yet." />;
+  }
+  const old = now - Date.parse(pulledAt) >= OLD_MS;
+  const tip = `Pulled from CallAnchor ${clock(pulledAt)}.${pulling ? " Updating now: the page shows this data until the update finishes." : old ? " Older than the 30-minute auto-sync; Refresh pulls now." : ""}`;
+  const text = `${old ? "Data from" : "Updated"} ${ago(pulledAt, now)}${pulling ? " · updating" : ""}`;
+  return <Chip tone={old ? "amber" : "slate"} pulse={pulling} text={text} tip={tip} />;
+}
+
+function Chip({ tone, text, tip, pulse = false }: { tone: "slate" | "amber" | "indigo"; text: string; tip: string; pulse?: boolean }) {
+  const tones = {
+    slate: "text-slate-500",
+    amber: "rounded-full bg-amber-50 px-2 py-0.5 font-medium text-amber-800 ring-1 ring-amber-200",
+    indigo: "rounded-full bg-indigo-50 px-2 py-0.5 font-medium text-indigo-700 ring-1 ring-indigo-200",
+  };
+  const dot = { slate: "bg-slate-400", amber: "bg-amber-500", indigo: "bg-indigo-500" };
+  return (
+    <span role="status" title={tip} className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-xs ${tones[tone]}`}>
+      {(pulse || tone !== "slate") && <span aria-hidden className={`h-1.5 w-1.5 rounded-full ${dot[tone]} ${pulse ? "animate-pulse" : ""}`} />}
+      {text}
+    </span>
   );
 }
 

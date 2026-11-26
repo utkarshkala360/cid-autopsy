@@ -6,7 +6,7 @@ import { usePathname, useSearchParams } from "next/navigation";
 import { setShowInternalAction } from "./actions";
 import { trailFor } from "./trail";
 import { Icon, type IconName } from "./ui";
-import { RefreshButton } from "./Progress";
+import { DataAge, RefreshButton } from "./Progress";
 
 const BASE = "/dashboard/call_anchor/health";
 
@@ -158,6 +158,7 @@ export function HealthSubBar({ isAdmin, showInternal, verifyHref }: { isAdmin: b
             Show internal clients
           </label>
         </form>
+        <DataAge />
         <RefreshButton verifyHref={verifyHref} />
       </div>
     </div>

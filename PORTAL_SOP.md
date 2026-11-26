@@ -42,6 +42,13 @@ Rules already established in this repo.
   pages reuse their kept data until a pull finishes, a client is marked internal, settings are
   saved, or it's 30 minutes old (`cached` and `dataVersion` in `lib/callanchor/health.ts`), and the
   browser keeps visited pages 5 minutes (`staleTimes` in `next.config.ts`) (owner, 2026-11-23).
+- The health pages always say how old their data is (owner, 2026-11-25: until a pull finished there
+  was no sign the page showed old data, which gave a false picture). `DataAge` in
+  `health/Progress.tsx`, left of Refresh: grey "Updated 4 min ago" within the 30-minute auto-sync,
+  amber "Data from 2 h ago" when older or "Not pulled yet", "· updating" while a pull runs, and
+  "Loading new numbers…" from a pull's end until the refreshed page is on screen. The time is the
+  newest finished pull covering the page, its client's or the fleet's (`pulledAt` from
+  `readPullJob`); `ca_pull_jobs.finished_at` keeps the previous end while a pull runs.
 - Detailed data (system logs, CRM callouts, calls) is kept 15 days. Snapshots are kept 30 days: the
   daily counts per client and phone (`ca_daily`, saved before calls are pruned, so 30-day strips keep
   working), phone and integration change history, and portal events (owner, 2026-11-13). Lists of
@@ -60,6 +67,11 @@ Rules already established in this repo.
   the Admin Console (owner, 2026-11-05).
 - The CallAnchor contract changes in `callanchor-apis/openapi/callanchor.openapi.yaml` first, then
   gets regenerated. Generated files are never edited by hand.
+- Data pulls and sheets of customer data (CSV, JSON) are saved in `exports/`, which is gitignored
+  and never committed or deployed (owner, 2026-11-26).
+- Phone numbers written to Asana or other shared tools use E.164 with no spaces, e.g.
+  `+919634687270` (owner, 2026-11-25). The Asana Customers table's POC Name, Email and Phone come
+  from CallAnchor `GET /api/clients` (`contactName`, `email`, `phone`); ask before writing.
 - CallAnchor GET APIs may be used freely to pull data. Any non-GET call needs the owner's approval
   first (owner, 2026-11-03).
 - Never run `sendOtp`, a write operation or `getRecordingLink` against production unless the owner
@@ -257,7 +269,10 @@ Rules already established in this repo.
 - Users never wait on data they've already seen (owner, 2026-11-13). The fleet, licenses and client
   summary loaders keep their last result in server memory and serve it at once, recomputing in the
   background when it's over 5 seconds old, one run per key (`cached` in `lib/callanchor/health.ts`);
-  only the first read after a server start waits. While a pull runs, the page refreshes every 5
+  only the first read after a server start waits. Exception (owner, 2026-11-25): once a pull has saved
+  new data, a read waits up to 20 s for the recompute rather than show the old numbers as new
+  (`FRESH_WAIT_MS`); servers check for new data every 3 s (`VERSION_CHECK_MS`) and the browser
+  refreshes 3.5 s after a pull ends (`APPLY_DELAY_MS`). While a pull runs, the page refreshes every 5
   seconds as a background transition, so new data appears in place without a loader, scroll jump or
   lost filters. A change that alters the numbers calls `clearHealthCache()`.
 - CRM replies are custom code written per client, so their text is never a reliable error
@@ -411,6 +426,7 @@ Agreed changes. Newest first. Status is Planned, In progress or Done.
 
 | Date | Change | Status | Link |
 | --- | --- | --- | --- |
+| 2026-11-25 | Data age on every health page: a chip left of Refresh ("Updated 4 min ago", amber "Data from 2 h ago", "· updating", "Loading new numbers…"); the corner pull box says what time the page's data is from; the last pull's end is kept while a new one runs; reads after a pull wait (max 20 s) for the new numbers instead of serving the old ones as current; the post-pull refresh is tracked to completion (was a blind refresh plus one 8 s later); another tab's or member's newer pull refreshes the page | Done, builds, typechecks and lints; pushed 2026-11-26; not yet viewed signed in | `DataAge` in `health/Progress.tsx`, `readPullJob` in `lib/callanchor/pull-job.ts`, `cached` in `lib/callanchor/health.ts` |
 | 2026-11-23 | Page loads stop re-reading the database: kept page data is recomputed only when a pull finishes, a flag or setting changes, or after 30 minutes (was any read 5 s after the last); client and phone pages kept too; auto-pull every 30 minutes (was 5); no page refreshes mid-pull; browser router cache 5 minutes (was 30 s) | Done, types and lint pass; not yet viewed signed in; not committed | `lib/callanchor/health.ts`, `lib/callanchor/store.ts`, `health/Progress.tsx`, `next.config.ts` |
 | 2026-11-19 | CRM sync state per phone and client, over every stored call: Never synced, Stopped (3+ failed calls since the last synced one), Some fail, All synced. A chip on CRM issue rows (Issues tab, issue lists) and Licenses rows; a "CRM sync, all stored calls" filter on Licenses; a first line of evidence on each CRM issue (a rolled-up issue counts its phones by state); a "CRM sync history" section on the phone page (first and last synced call, failing since, synced and failed counts, 15-day strip, links to both sets of calls and the last complete call); the same chip and links above a phone's calls list. On 19 Nov: 1 never, 2 stopped, 11 some fail, 34 all synced | Done, builds, typechecks and lints; SQL checked read-only; not yet viewed signed in; not pushed | `syncStateOf` and `withSyncState` in `lib/callanchor/issues.ts`, `readSyncCounts` in `lib/callanchor/store.ts`, `SyncTag` in `health/parts.tsx`, license page, `PhoneSync` in `health/_views/items.tsx` |
 | 2026-11-19 | Migrations wait at most 20 s for a table lock (`SET LOCAL lock_timeout`, per statement), retry 4 times, then fail the build naming the sessions over a minute old. The re-read deploy hung 6 minutes in `migrate.mjs` behind 7 orphaned page queries (ClientRead since 10:06 UTC) and was cancelled | Done, lints; pushed 2026-11-19 after the orphaned sessions closed on their own | `scripts/migrate.mjs` |
@@ -467,6 +483,34 @@ Agreed changes. Newest first. Status is Planned, In progress or Done.
 
 One line per piece of feedback, newest first: date, what the owner said, and what changed.
 
+- 2026-11-26: Asked for a sheet of one client's licenses (phone, email, name, device, signed-in
+  status). Pulled from `ca call getClientTenant` (`licenses[]`: `number`, `assignedTo`, brand +
+  model else `lastLoginDevice`, `isLoggedIn`) into a local CSV; nothing stored or shared. Then asked
+  for an unsynced folder: data pulls now go in `exports/` (gitignored).
+
+- 2026-11-25: Asked to pull every CallAnchor client's POC (name, email, phone) and fill the Asana
+  Customers table's POC Name, POC Email and POC Phone fields, asking before any update. POC is
+  `contactName`, `email` and `phone` from `GET /api/clients`. The portal doesn't store these, so the
+  pull needs a live session: the owner re-ran `npm run login -- --mobile=…` (the CLI's `.session` had
+  expired), then `ca call listClients` returned 60 clients. Matched 23 of the 29 Asana customers by
+  name. Owner approved 18 (Kohinoor Pune: Nandu, not Bhushan); 19 records written. Left empty:
+  Raichura (email is our support alias), Skyline and Etha (implementation-partner contacts).
+- 2026-11-25: Asked whether the Asana connector works in this repo's sessions. It does: it
+  authenticates as the owner's account, with one workspace. Nothing in the portal changed.
+- 2026-11-25: Hoped the redundant data pulling is sorted, and said stale data gives a false picture:
+  until a pull finishes there's no way to tell the page is old. The caching fix (`dcb996f`) is live
+  in production since 23 Nov; its effect on database transfer isn't measured yet. Built a data-age
+  chip in the health bar and made post-pull pages show the new numbers or say they're loading.
+- 2026-11-24: `/sf-auth` on a sandbox org returned `redirect_uri_mismatch`: that org's Connected
+  App (the client's own Consumer Key) doesn't list `https://cid-autopsy.vercel.app/sf-auth` as a
+  Callback URL. Fix is in Salesforce, same as the 2026-11-18 `/sf-connect` case. Nothing changed.
+- 2026-11-23: Decided: use Supabase Mumbai, close Neon. Supabase `cid-autopsy-bom` shows Suspended
+  in Vercel (Free plan pause); the owner restores it in the Supabase dashboard, then the data is
+  copied, every environment switched, and Neon removed.
+- 2026-11-23: Asked which provider has a Mumbai server. Supabase (already used `ap-south-1`) and
+  AWS Aurora PostgreSQL via the Vercel Marketplace (Mumbai since Dec 2025) do; Neon still doesn't.
+  Likely cause of the missing project: Free Supabase pauses after 7 idle days, and production never
+  used it. Recommended restoring it. Nothing changed.
 - 2026-11-23: Said go ahead: pushed the caching change (`dcb996f`). Found production still on Neon
   Singapore in every environment; owner chose to finish the Supabase cutover, but the Supabase
   project is gone, so nothing was switched.

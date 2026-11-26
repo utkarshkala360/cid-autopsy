@@ -486,11 +486,15 @@ function errorGroups(events: StoredCallout[], names: Map<string, string>): Error
 const STALE_MS = 30 * 60_000;
 // Older than this, a read waits for fresh data instead of showing it.
 const KEEP_MS = 2 * 60 * 60_000;
+// After new data is saved, a read waits this long for the recompute before falling back to the old.
+const FRESH_WAIT_MS = 20_000;
 const memo = new Map<string, { at: number; version?: string; value?: unknown; pending?: Promise<unknown> }>();
 
 // What the kept data was computed from: the last finished pull and the last flag or settings change.
-// A few bytes, checked at most every VERSION_CHECK_MS per server.
-const VERSION_CHECK_MS = 10_000;
+// A few bytes, checked at most every VERSION_CHECK_MS per server. The browser refreshes a little
+// longer than this after a pull ends (APPLY_DELAY_MS in health/Progress.tsx), so every server has
+// seen the new version by then.
+const VERSION_CHECK_MS = 3_000;
 const versionMemo: { at: number; value: string; pending?: Promise<string> } = { at: 0, value: "" };
 function dataVersion(): Promise<string> {
   if (Date.now() - versionMemo.at < VERSION_CHECK_MS) return Promise.resolve(versionMemo.value);
@@ -540,7 +544,15 @@ async function cached<T>(key: string, compute: () => Promise<T>): Promise<T> {
     return entry.pending as Promise<T>;
   };
   if (entry.value !== undefined && now - entry.at < KEEP_MS) {
-    if (now - entry.at >= STALE_MS || entry.version !== version) start().catch(() => undefined);
+    if (entry.version !== version) {
+      // A pull saved new data (or a flag or setting changed) since this was computed. Showing the old
+      // result would pass it off as the new one (owner, 2026-11-25: stale data with no sign of it
+      // gives a false picture), so wait for the recompute, up to FRESH_WAIT_MS.
+      const old = entry.value as T;
+      const fresh = start().catch(() => old);
+      return Promise.race([fresh, new Promise<T>((r) => setTimeout(() => r(old), FRESH_WAIT_MS))]);
+    }
+    if (now - entry.at >= STALE_MS) start().catch(() => undefined);
     return entry.value as T;
   }
   return start();

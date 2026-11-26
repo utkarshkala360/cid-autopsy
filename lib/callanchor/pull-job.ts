@@ -26,6 +26,9 @@ export type PullStatus = {
   done: number;
   current: string | null;
   failures: PullFailure[];
+  // When the newest finished pull covering this scope ended (its own or a fleet pull): the time the
+  // page's data is from. Kept while a new pull runs, so the page can say how old its data is.
+  pulledAt: string | null;
 };
 
 const iso = (v: unknown) => (v instanceof Date ? v.toISOString() : v ? String(v) : null);
@@ -38,6 +41,7 @@ export async function readPullJob(clientId: string | null): Promise<PullStatus |
     FROM ca_pull_jobs WHERE scope IN (${scope}, 'fleet')`;
   const r = rows.find((x) => x.scope === "fleet" && x.running) ?? rows.find((x) => x.scope === scope);
   if (!r) return null;
+  const finished = rows.map((x) => iso(x.finished_at)).filter((x): x is string => !!x).sort();
   return {
     scope: r.scope,
     running: r.running === true,
@@ -47,6 +51,7 @@ export async function readPullJob(clientId: string | null): Promise<PullStatus |
     done: r.done,
     current: r.current,
     failures: typeof r.failures === "string" ? JSON.parse(r.failures) : (r.failures ?? []),
+    pulledAt: finished.at(-1) ?? null,
   };
 }
 
@@ -67,7 +72,7 @@ export async function startPullJob(cookie: string, clientId: string | null, forc
   const claimed = await db()`
     INSERT INTO ca_pull_jobs (scope, started_at, finished_at, lease_until, total, done, current, failures)
     VALUES (${scope}, now(), NULL, now() + make_interval(secs => ${LEASE_SECONDS}), ${steps.length}, 0, NULL, '[]'::jsonb)
-    ON CONFLICT (scope) DO UPDATE SET started_at = now(), finished_at = NULL, lease_until = EXCLUDED.lease_until,
+    ON CONFLICT (scope) DO UPDATE SET started_at = now(), lease_until = EXCLUDED.lease_until,
       total = EXCLUDED.total, done = 0, current = NULL, failures = '[]'::jsonb
     WHERE ca_pull_jobs.lease_until IS NULL OR ca_pull_jobs.lease_until <= now()
     RETURNING scope`;
@@ -82,10 +87,11 @@ async function runJob(cookie: string, clientId: string | null, scope: string, pl
   const failures: PullFailure[] = [];
   let total = planned.length;
   let done = 0;
+  // finished_at keeps the previous pull's end until this one ends: it's what the page's data is from.
   const save = (current: string | null, finished = false) => db()`
     UPDATE ca_pull_jobs SET done = ${done}, total = ${total}, current = ${current}, failures = ${JSON.stringify(failures)}::jsonb,
       lease_until = CASE WHEN ${finished}::boolean THEN NULL ELSE now() + make_interval(secs => ${LEASE_SECONDS}) END,
-      finished_at = CASE WHEN ${finished}::boolean THEN now() ELSE NULL END
+      finished_at = CASE WHEN ${finished}::boolean THEN now() ELSE ca_pull_jobs.finished_at END
     WHERE scope = ${scope}`;
   // Errors come back as "<step key>: <message>"; keep them by the step's name.
   const record = (errors: (string | null)[]) => {
