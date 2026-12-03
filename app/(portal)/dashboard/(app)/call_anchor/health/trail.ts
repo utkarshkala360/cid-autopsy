@@ -7,6 +7,7 @@ const FLEET_LABELS: Record<string, string> = {
   devices: "Devices",
   seats: "Seats",
   settings: "Settings",
+  exports: "Exports",
   find: "Find by ID",
   items: "Calls & logs",
   issues: "Issues",

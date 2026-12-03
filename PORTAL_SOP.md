@@ -426,6 +426,7 @@ Agreed changes. Newest first. Status is Planned, In progress or Done.
 
 | Date | Change | Status | Link |
 | --- | --- | --- | --- |
+| 2026-12-03 | Exports tab in the health bar (after Devices): pick "Licenses status export", pick a client (internal ones only while shown), preview the rows, Download CSV. Columns: Name, Phone Number, Email, Device Name (brand + model), Signed in Status, Latest Activity, First Outreach and Session Started (date part of the license's `loginHistory` events), read from the stored `ca_licenses.raw`, sorted by name | Done, not yet committed | `health/exports/`, `lib/callanchor/exports.ts` |
 | 2026-11-25 | Data age on every health page: a chip left of Refresh ("Updated 4 min ago", amber "Data from 2 h ago", "· updating", "Loading new numbers…"); the corner pull box says what time the page's data is from; the last pull's end is kept while a new one runs; reads after a pull wait (max 20 s) for the new numbers instead of serving the old ones as current; the post-pull refresh is tracked to completion (was a blind refresh plus one 8 s later); another tab's or member's newer pull refreshes the page | Done, builds, typechecks and lints; pushed 2026-11-26; not yet viewed signed in | `DataAge` in `health/Progress.tsx`, `readPullJob` in `lib/callanchor/pull-job.ts`, `cached` in `lib/callanchor/health.ts` |
 | 2026-11-23 | Page loads stop re-reading the database: kept page data is recomputed only when a pull finishes, a flag or setting changes, or after 30 minutes (was any read 5 s after the last); client and phone pages kept too; auto-pull every 30 minutes (was 5); no page refreshes mid-pull; browser router cache 5 minutes (was 30 s) | Done, types and lint pass; not yet viewed signed in; not committed | `lib/callanchor/health.ts`, `lib/callanchor/store.ts`, `health/Progress.tsx`, `next.config.ts` |
 | 2026-11-19 | CRM sync state per phone and client, over every stored call: Never synced, Stopped (3+ failed calls since the last synced one), Some fail, All synced. A chip on CRM issue rows (Issues tab, issue lists) and Licenses rows; a "CRM sync, all stored calls" filter on Licenses; a first line of evidence on each CRM issue (a rolled-up issue counts its phones by state); a "CRM sync history" section on the phone page (first and last synced call, failing since, synced and failed counts, 15-day strip, links to both sets of calls and the last complete call); the same chip and links above a phone's calls list. On 19 Nov: 1 never, 2 stopped, 11 some fail, 34 all synced | Done, builds, typechecks and lints; SQL checked read-only; not yet viewed signed in; not pushed | `syncStateOf` and `withSyncState` in `lib/callanchor/issues.ts`, `readSyncCounts` in `lib/callanchor/store.ts`, `SyncTag` in `health/parts.tsx`, license page, `PhoneSync` in `health/_views/items.tsx` |
@@ -482,6 +483,20 @@ Agreed changes. Newest first. Status is Planned, In progress or Done.
 ## Feedback log
 
 One line per piece of feedback, newest first: date, what the owner said, and what changed.
+
+- 2026-12-03: Asked for an Exports tab in the health bar: Licenses status export → pick client →
+  preview → download, with the 26 Nov sheet's columns plus Latest Activity, First Outreach and Session
+  Started dates. Built from stored license data, no live pull; the CSV and preview share one builder.
+
+- 2026-12-03: Asked for the Kohinoor Pune licenses sheet again. Same pull as 2026-11-26
+  (`getClientTenant --client <id>`, client found by name in `listClients`) into
+  `exports/kohinoor-pune-licenses-2026-12-03.csv`; the CLI session had expired and the owner re-ran
+  `npm run login`. Nothing stored or shared.
+
+- 2026-11-27: Asked which clients send to a given Salesforce webhook. Endpoints aren't stored in the
+  database (`ca_integrations` keeps no URL), so the answer came live from `ca call
+  listClientIntegrations --client <id>` for every client (`configs[].endpoint`). The flag is
+  `--client`, not `--clientId`. Nothing stored or changed.
 
 - 2026-11-26: Asked for a sheet of one client's licenses (phone, email, name, device, signed-in
   status). Pulled from `ca call getClientTenant` (`licenses[]`: `number`, `assignedTo`, brand +

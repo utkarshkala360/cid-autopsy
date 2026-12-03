@@ -18,6 +18,7 @@ const VIEWS = [
   { key: "clients", label: "Clients", path: "/clients" },
   { key: "licenses", label: "Licenses", path: "/licenses" },
   { key: "devices", label: "Devices", path: "/devices" },
+  { key: "exports", label: "Exports", path: "/exports" },
   { key: "settings", label: "Settings", path: "/settings", adminOnly: true },
 ] as const;
 
@@ -127,7 +128,7 @@ export function HealthSubBar({ isAdmin, showInternal, verifyHref }: { isAdmin: b
           {views.map((v) => (
             <Link
               key={v.key}
-              href={BASE + v.path + (v.key === "settings" ? "" : range)}
+              href={BASE + v.path + (v.key === "settings" || v.key === "exports" ? "" : range)}
               aria-current={v.key === current ? "page" : undefined}
               className={`-mb-px whitespace-nowrap border-b-2 px-3 py-3 text-sm font-medium ${
                 v.key === current ? "border-indigo-600 text-indigo-700" : "border-transparent text-slate-600 hover:border-slate-300 hover:text-slate-900"

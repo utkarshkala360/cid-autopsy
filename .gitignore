@@ -44,3 +44,6 @@ next-env.d.ts
 # Salesforce CLI vendored for the server (installed by postinstall)
 /sf-cli/node_modules
 /deck/
+
+# local data pulls (customer data), never committed
+/exports/
