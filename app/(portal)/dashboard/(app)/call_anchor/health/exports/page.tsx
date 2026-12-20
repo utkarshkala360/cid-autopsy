@@ -17,7 +17,7 @@ const EXPORTS = [
     key: "calls",
     label: "Calls & synced records export",
     about:
-      "Every call of a client and every CRM sync attempt, with all the fields CallAnchor returns, read live. Download call records or synced records, ticking the box to get the other one too. Synced records carry recording links.",
+      "Every call of a client and every CRM sync attempt, with all the fields CallAnchor returns, read live. Download call records or synced records, ticking the box to get the other one too. Both sheets carry recording links: a call's is the one CallAnchor sent the CRM, so a call never synced with a recording has none.",
   },
 ] as const;
 
@@ -105,7 +105,9 @@ async function CallsPreview({ memberId, clientId, clientName }: { memberId: stri
   let synced: Awaited<ReturnType<typeof syncedRecords>>;
   try {
     if (!cookie) throw new PortalError(401, "session");
-    [calls, synced] = await Promise.all([callRecords(cookie, clientId, PREVIEW_CONTACTS), syncedRecords(cookie, clientId, PREVIEW_SYNCS)]);
+    synced = await syncedRecords(cookie, clientId, PREVIEW_SYNCS);
+    // The preview only has the newest syncs' links; the download reads every sync.
+    calls = await callRecords(cookie, clientId, synced.links, PREVIEW_CONTACTS);
   } catch (error) {
     const rejected = error instanceof PortalError && error.rejected;
     return (

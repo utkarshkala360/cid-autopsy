@@ -31,12 +31,11 @@ export async function GET(request: NextRequest) {
   if (!cookie) return fail(401, "Sign in to CallAnchor again from the portal, then retry.");
 
   try {
-    const [calls, synced] = await Promise.all([
-      part === "synced" ? null : callRecords(cookie, clientId),
-      part === "calls" ? null : syncedRecords(cookie, clientId),
-    ]);
+    // Call records need the synced records too, for their recording links.
+    const synced = await syncedRecords(cookie, clientId);
+    const calls = part === "synced" ? null : await callRecords(cookie, clientId, synced.links);
     const callsCsv = calls && { name: fileName(name, "call-records", "csv"), data: csvOf(calls.columns, calls.rows) };
-    const syncedCsv = synced && { name: fileName(name, "synced-records", "csv"), data: csvOf(synced.columns, synced.rows) };
+    const syncedCsv = part === "calls" ? null : { name: fileName(name, "synced-records", "csv"), data: csvOf(synced.columns, synced.rows) };
     if (callsCsv && syncedCsv) {
       return new NextResponse(zip([callsCsv, syncedCsv]), {
         headers: { ...noStore, "Content-Type": "application/zip", "Content-Disposition": `attachment; filename="${fileName(name, "calls-and-synced-records", "zip")}"` },
