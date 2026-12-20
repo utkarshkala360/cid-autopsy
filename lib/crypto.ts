@@ -1,5 +1,5 @@
 import "server-only";
-import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHmac, randomBytes } from "node:crypto";
 
 // AES-256-GCM for secrets at rest (Salesforce refresh tokens). The key is a separate env var,
 // not derived from DATABASE_URL: a leaked DB dump alone must not expose credentials, and
@@ -35,4 +35,10 @@ export function decrypt(sealed: string, context: string) {
   decipher.setAAD(Buffer.from(context));
   decipher.setAuthTag(Buffer.from(tag, "base64url"));
   return Buffer.concat([decipher.update(Buffer.from(data, "base64url")), decipher.final()]).toString("utf8");
+}
+
+// A key for one purpose, derived from the same secret, so signing with it can't stand in for
+// encryption or for another purpose (e.g. public recording links).
+export function purposeKey(purpose: string) {
+  return createHmac("sha256", key()).update(`cid-autopsy:${purpose}`).digest();
 }

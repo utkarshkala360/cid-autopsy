@@ -5,6 +5,7 @@ import { HEALTH_PATH, requireCallAnchorSession, showInternal, storedCookie } fro
 import { LICENSE_STATUS_COLUMNS, licenseStatusRows } from "@/lib/callanchor/exports";
 import { callRecords, syncedRecords, type Sheet } from "@/lib/callanchor/call-exports";
 import { PortalError } from "@/lib/callanchor/portal";
+import { recordingUrl } from "@/lib/callanchor/recording-links";
 import { readClientNames, readInternalClients } from "@/lib/callanchor/store";
 import { cardClass, labelClass, primaryButtonClass } from "@/components/ui";
 import { ClientPicker } from "./ClientPicker";
@@ -108,7 +109,7 @@ async function CallsPreview({ memberId, clientId, clientName }: { memberId: stri
     if (!cookie) throw new PortalError(401, "session");
     const h = await headers();
     const origin = `${h.get("x-forwarded-proto") ?? "https"}://${h.get("x-forwarded-host") ?? h.get("host")}`;
-    [calls, synced] = await Promise.all([callRecords(cookie, clientId, origin, PREVIEW_CONTACTS), syncedRecords(cookie, clientId, PREVIEW_SYNCS)]);
+    [calls, synced] = await Promise.all([callRecords(cookie, clientId, (callId) => recordingUrl(origin, { clientId, callId, memberId }), PREVIEW_CONTACTS), syncedRecords(cookie, clientId, PREVIEW_SYNCS)]);
   } catch (error) {
     const rejected = error instanceof PortalError && error.rejected;
     return (

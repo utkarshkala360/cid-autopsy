@@ -3,6 +3,7 @@ import { getMember } from "@/lib/auth";
 import { callRecords, syncedRecords } from "@/lib/callanchor/call-exports";
 import { csvOf, fileName } from "@/lib/callanchor/exports";
 import { PortalError } from "@/lib/callanchor/portal";
+import { recordingUrl } from "@/lib/callanchor/recording-links";
 import { storedCookie } from "@/lib/callanchor/session";
 import { readClientNames } from "@/lib/callanchor/store";
 import { zip } from "@/lib/zip";
@@ -33,7 +34,7 @@ export async function GET(request: NextRequest) {
   try {
     const origin = request.nextUrl.origin;
     const [calls, synced] = await Promise.all([
-      part === "synced" ? null : callRecords(cookie, clientId, origin),
+      part === "synced" ? null : callRecords(cookie, clientId, (callId) => recordingUrl(origin, { clientId, callId, memberId: member.id })),
       part === "calls" ? null : syncedRecords(cookie, clientId),
     ]);
     const callsCsv = calls && { name: fileName(name, "call-records", "csv"), data: csvOf(calls.columns, calls.rows) };

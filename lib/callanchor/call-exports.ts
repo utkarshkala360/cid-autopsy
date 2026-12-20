@@ -169,20 +169,16 @@ const callKey = (r: Record<string, string>) => {
   return `${r.Date ?? ""} ${String(h).padStart(2, "0")}:${m?.[2] ?? "00"}`;
 };
 
-// Call Records carry no recording link, and CallAnchor's recording-link lasts 5 minutes. So
-// "Recording URL" is this portal's recording address (`recordingHref`), which fetches a fresh link
-// on each click (owner, 2026-12-20). Every call gets one (owner: links always in the sheet); a call
-// with no recording says so when clicked.
-// `origin` is this site's, so the link works from a downloaded sheet.
-export const recordingHref = (origin: string, clientId: string, callId: string) =>
-  `${origin}/dashboard/call_anchor/health/recording/${encodeURIComponent(clientId)}/${encodeURIComponent(callId)}`;
-
-export async function callRecords(cookie: string, clientId: string, origin: string, max = Infinity): Promise<Sheet & { total: number | null }> {
+// Call Records carry no recording link, and CallAnchor's recording-link lasts 5 minutes. So every
+// call's "Recording URL" is a public portal link (`recordingUrl` in recording-links.ts) that fetches
+// a fresh link on each click and opens without sign-in, so a client can play it from the sheet
+// (owner, 2026-12-20). A call with no recording says so when clicked.
+export async function callRecords(cookie: string, clientId: string, recordingLink: (callId: string) => string, max = Infinity): Promise<Sheet & { total: number | null }> {
   // A preview reads a few contacts; their calls can still be more than `max` rows.
   const { first, items } = await allPages<Contact, { stats?: ContactStats }>(cookie, `${base(clientId)}/call-contacts`, (c) => c.calleeId, max);
   const callees = await inBatches(items, (c) => read<Callee>(cookie, `${base(clientId)}/callees/${encodeURIComponent(c.calleeId)}`));
   const byId = new Map<string, Record<string, string>>();
-  for (const { profile } of callees) for (const log of profile.logs ?? []) byId.set(log.id, { ...callRow(profile, log), "Recording URL": recordingHref(origin, clientId, log.id) });
+  for (const { profile } of callees) for (const log of profile.logs ?? []) byId.set(log.id, { ...callRow(profile, log), "Recording URL": recordingLink(log.id) });
   const rows = [...byId.values()].sort((a, b) => callKey(b).localeCompare(callKey(a))).slice(0, max);
   return { columns: columnsOf(rows, CALL_COLUMNS), rows, total: first.stats?.totalCalls ?? null };
 }
