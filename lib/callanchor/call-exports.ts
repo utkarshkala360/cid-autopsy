@@ -189,10 +189,14 @@ export async function callRecords(
 
 // ---- Synced records ----
 
+// Call ID leads both sheets, the key for XLOOKUP/VLOOKUP between them (owner, 2026-12-20). Here a
+// call has one row per attempt, newest first, so a lookup lands on its latest attempt; "Latest
+// Attempt" = Yes keeps one row per call, and Attempt ID is unique per row.
 const SYNC_COLUMNS = [
+  "Call ID",
+  "Latest Attempt",
   "Attempt ID",
   "Request ID",
-  "Call ID",
   "At (IST)",
   "At (UTC)",
   "CRM",
@@ -270,6 +274,11 @@ export async function syncedRecords(
     const callId = typeof e.callId === "string" ? e.callId : "";
     if (link && callId && !links.has(callId)) links.set(callId, link);
   }
-  const rows = sorted.map(syncRow);
+  const seen = new Set<unknown>();
+  const rows = sorted.map((e) => {
+    const latest = !seen.has(e.callId);
+    seen.add(e.callId);
+    return { ...syncRow(e), "Latest Attempt": latest ? "Yes" : "No" };
+  });
   return { columns: columnsOf(rows, SYNC_COLUMNS), rows, total: first.aggregate?.total ?? null, delivered: first.aggregate?.delivered ?? null, links };
 }
