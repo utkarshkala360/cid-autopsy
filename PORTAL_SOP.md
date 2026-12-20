@@ -493,6 +493,11 @@ Agreed changes. Newest first. Status is Planned, In progress or Done.
 
 One line per piece of feedback, newest first: date, what the owner said, and what changed.
 
+- 2026-12-20: Asked what happens to the public recording links when the exporting member's stored
+  CallAnchor session expires. CallAnchor rejects the read, so the link shows "can't play right now,
+  ask your 360 contact"; nothing is lost, and every link from that member works again once they
+  verify CallAnchor in the portal. Offered a fallback to another member's or a shared session;
+  awaiting owner.
 - 2026-12-20: The portal recording link needs a portal sign-in, so the client (Nextgen) can't open
   it; owner pointed to the direct S3 recording link instead, but CallAnchor signs those for 5
   minutes ("5 min will not work"). Owner approved a public link with no expiry of its own ("if
