@@ -67,6 +67,8 @@ Rules already established in this repo.
   the Admin Console (owner, 2026-11-05).
 - The CallAnchor contract changes in `callanchor-apis/openapi/callanchor.openapi.yaml` first, then
   gets regenerated. Generated files are never edited by hand.
+- Exports read live CallAnchor data, every field (owner, 2026-12-20). The portal is internal, so
+  exports may carry recording links, with a warning at download to use them with care.
 - Data pulls and sheets of customer data (CSV, JSON) are saved in `exports/`, which is gitignored
   and never committed or deployed (owner, 2026-11-26).
 - Phone numbers written to Asana or other shared tools use E.164 with no spaces, e.g.
@@ -426,6 +428,7 @@ Agreed changes. Newest first. Status is Planned, In progress or Done.
 
 | Date | Change | Status | Link |
 | --- | --- | --- | --- |
+| 2026-12-20 | Exports tab, second export "Calls & synced records export": pick a client, see totals and a preview of each sheet, then Download call records or Download synced records, each with an "Also download …" box that adds the other sheet (both come as a .zip of the two CSVs); while a download runs, a warning says the file holds customer numbers and recording links, to be used with care. Read live from CallAnchor with the member's own session, every field it returns: call records are every contact from `call-contacts` plus every call from `callees/{calleeId}`, one row per call, the client's disposition form one column per field; synced records are every `callout-logs` attempt, one row each, with the sent payload (recording link included) and the CRM's reply spread into columns (cut-short JSON kept raw). New fields become extra columns on their own. A failed read stops the download with a message instead of a partial file | Done, typechecks and lints; builders and zip checked against the mock server; pushed 2026-12-20; not yet run live | `lib/callanchor/call-exports.ts`, `lib/zip.ts`, `health/exports/calls/route.ts`, `health/exports/DownloadButtons.tsx` |
 | 2026-12-03 | Exports tab in the health bar (after Devices): pick "Licenses status export", pick a client (internal ones only while shown), preview the rows, Download CSV. Columns: Name, Phone Number, Email, Device Name (brand + model), Signed in Status, Latest Activity, First Outreach and Session Started (date part of the license's `loginHistory` events), read from the stored `ca_licenses.raw`, sorted by name | Done: pushed to main 2026-12-03 (`eb030d1`) | `health/exports/`, `lib/callanchor/exports.ts` |
 | 2026-11-25 | Data age on every health page: a chip left of Refresh ("Updated 4 min ago", amber "Data from 2 h ago", "· updating", "Loading new numbers…"); the corner pull box says what time the page's data is from; the last pull's end is kept while a new one runs; reads after a pull wait (max 20 s) for the new numbers instead of serving the old ones as current; the post-pull refresh is tracked to completion (was a blind refresh plus one 8 s later); another tab's or member's newer pull refreshes the page | Done, builds, typechecks and lints; pushed 2026-11-26; not yet viewed signed in | `DataAge` in `health/Progress.tsx`, `readPullJob` in `lib/callanchor/pull-job.ts`, `cached` in `lib/callanchor/health.ts` |
 | 2026-11-23 | Page loads stop re-reading the database: kept page data is recomputed only when a pull finishes, a flag or setting changes, or after 30 minutes (was any read 5 s after the last); client and phone pages kept too; auto-pull every 30 minutes (was 5); no page refreshes mid-pull; browser router cache 5 minutes (was 30 s) | Done, types and lint pass; not yet viewed signed in; not committed | `lib/callanchor/health.ts`, `lib/callanchor/store.ts`, `health/Progress.tsx`, `next.config.ts` |
@@ -483,6 +486,16 @@ Agreed changes. Newest first. Status is Planned, In progress or Done.
 ## Feedback log
 
 One line per piece of feedback, newest first: date, what the owner said, and what changed.
+
+- 2026-12-20: Asked for an export of all calls data, every field and param, for client
+  `cmvs5gb1g5te37l8fdnhx53uu`, built as an Exports utility like the licenses one, with synced
+  records too and three choices: call records only, synced records only, or both. Built as the
+  "Calls & synced records export", read live from CallAnchor (the store keeps 15 days and derived
+  fields only). Recording links are left out of the sheets. The CLI session had expired (401), so
+  the one-off file for that client waits on `npm run login` or the deployed page.
+- 2026-12-20: Replace the three download buttons with two (call records, synced records), each
+  with a box to also download the other; keep recording links (internal app) with a use-with-care
+  warning during download; data stays live. The owner downloads from the portal, so no local pull.
 
 - 2026-12-03: Asked for an Exports tab in the health bar: Licenses status export → pick client →
   preview → download, with the 26 Nov sheet's columns plus Latest Activity, First Outreach and Session

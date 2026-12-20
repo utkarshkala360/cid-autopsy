@@ -62,13 +62,22 @@ export async function licenseStatusRows(clientId: string): Promise<LicenseStatus
 }
 
 // RFC 4180 quoting; a leading =, +, - or @ is prefixed with ' so a spreadsheet doesn't run it as a
-// formula (except a phone number's +, which is data).
-const cell = (v: string, column: string) => {
-  const safe = column !== "Phone Number" && /^[=+\-@]/.test(v) ? `'${v}` : v;
+// formula. A plain number or phone number (+919634687270, -5) is data and stays as it is.
+const cell = (v: string) => {
+  const safe = /^[=+\-@]/.test(v) && !/^[+-]?\d+(\.\d+)?$/.test(v) ? `'${v}` : v;
   return /[",\n\r]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
 };
 
-export function toCsv(rows: LicenseStatusRow[]) {
-  const lines = [LICENSE_STATUS_COLUMNS.join(","), ...rows.map((r) => LICENSE_STATUS_COLUMNS.map((c) => cell(r[c], c)).join(","))];
-  return `﻿${lines.join("\r\n")}\r\n`;
+// Any sheet as CSV, with a BOM so Excel reads it as UTF-8.
+export function csvOf(columns: readonly string[], rows: Record<string, string | undefined>[]) {
+  const lines = [columns.map(cell).join(","), ...rows.map((r) => columns.map((c) => cell(r[c] ?? "")).join(","))];
+  return `\uFEFF${lines.join("\r\n")}\r\n`;
+}
+
+export const toCsv = (rows: LicenseStatusRow[]) => csvOf(LICENSE_STATUS_COLUMNS, rows);
+
+// A download name: "<client>-<what>-<IST date>.<ext>".
+export function fileName(client: string, what: string, ext: string) {
+  const day = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+  return `${client.replace(/[^\w.-]+/g, "_").replace(/^_+|_+$/g, "") || "client"}-${what}-${day}.${ext}`;
 }
