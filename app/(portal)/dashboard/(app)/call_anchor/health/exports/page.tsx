@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { headers } from "next/headers";
 import { HEALTH_PATH, requireCallAnchorSession, showInternal, storedCookie } from "@/lib/callanchor/session";
 import { LICENSE_STATUS_COLUMNS, licenseStatusRows } from "@/lib/callanchor/exports";
 import { callRecords, syncedRecords, type Sheet } from "@/lib/callanchor/call-exports";
@@ -17,7 +18,7 @@ const EXPORTS = [
     key: "calls",
     label: "Calls & synced records export",
     about:
-      "Every call of a client and every CRM sync attempt, with all the fields CallAnchor returns, read live. Download call records or synced records, ticking the box to get the other one too. Both sheets carry recording links: a call's is the one CallAnchor sent the CRM, so a call never synced with a recording has none.",
+      "Every call of a client and every CRM sync attempt, with all the fields CallAnchor returns, read live. Download call records or synced records, ticking the box to get the other one too. Both sheets carry recording links. A call record's link opens through this portal (sign-in needed) and fetches a fresh recording each time.",
   },
 ] as const;
 
@@ -105,9 +106,9 @@ async function CallsPreview({ memberId, clientId, clientName }: { memberId: stri
   let synced: Awaited<ReturnType<typeof syncedRecords>>;
   try {
     if (!cookie) throw new PortalError(401, "session");
-    synced = await syncedRecords(cookie, clientId, PREVIEW_SYNCS);
-    // The preview only has the newest syncs' links; the download reads every sync.
-    calls = await callRecords(cookie, clientId, synced.links, PREVIEW_CONTACTS);
+    const h = await headers();
+    const origin = `${h.get("x-forwarded-proto") ?? "https"}://${h.get("x-forwarded-host") ?? h.get("host")}`;
+    [calls, synced] = await Promise.all([callRecords(cookie, clientId, origin, PREVIEW_CONTACTS), syncedRecords(cookie, clientId, PREVIEW_SYNCS)]);
   } catch (error) {
     const rejected = error instanceof PortalError && error.rejected;
     return (
@@ -171,7 +172,11 @@ function SheetTable({ sheet, chip }: { sheet: Sheet; chip?: string }) {
             <tr key={i} className="hover:bg-slate-50">
               {sheet.columns.map((c) => (
                 <td key={c} className="max-w-xs truncate whitespace-nowrap px-4 py-2 text-slate-700" title={(r[c] ?? "").length > 40 ? r[c] : undefined}>
-                  {c === chip && r[c] ? (
+                  {c === "Recording URL" && r[c] ? (
+                    <a href={r[c]} target="_blank" rel="noreferrer" className="font-medium text-indigo-600 hover:underline">
+                      Play
+                    </a>
+                  ) : c === chip && r[c] ? (
                     <span className={`rounded-full px-2 py-0.5 text-xs font-medium ${GOOD.has(r[c]) ? "bg-emerald-50 text-emerald-700" : "bg-slate-100 text-slate-600"}`}>{r[c]}</span>
                   ) : (
                     r[c] || <span className="text-slate-300">—</span>

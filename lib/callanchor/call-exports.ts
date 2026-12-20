@@ -169,20 +169,20 @@ const callKey = (r: Record<string, string>) => {
   return `${r.Date ?? ""} ${String(h).padStart(2, "0")}:${m?.[2] ?? "00"}`;
 };
 
-// Call Records carry no recording link. The lasting one is the link CallAnchor sends the CRM in a
-// sync's payload (owner, 2026-12-20: wanted on call records), so `links` (call id → link, from
-// syncedRecords) fills "Recording URL". A call never synced with a recording has none.
-export async function callRecords(
-  cookie: string,
-  clientId: string,
-  links: Map<string, string>,
-  max = Infinity,
-): Promise<Sheet & { total: number | null }> {
+// Call Records carry no recording link, and CallAnchor's recording-link lasts 5 minutes. So
+// "Recording URL" is this portal's recording address (`recordingHref`), which fetches a fresh link
+// on each click (owner, 2026-12-20). Every call gets one (owner: links always in the sheet); a call
+// with no recording says so when clicked.
+// `origin` is this site's, so the link works from a downloaded sheet.
+export const recordingHref = (origin: string, clientId: string, callId: string) =>
+  `${origin}/dashboard/call_anchor/health/recording/${encodeURIComponent(clientId)}/${encodeURIComponent(callId)}`;
+
+export async function callRecords(cookie: string, clientId: string, origin: string, max = Infinity): Promise<Sheet & { total: number | null }> {
   // A preview reads a few contacts; their calls can still be more than `max` rows.
   const { first, items } = await allPages<Contact, { stats?: ContactStats }>(cookie, `${base(clientId)}/call-contacts`, (c) => c.calleeId, max);
   const callees = await inBatches(items, (c) => read<Callee>(cookie, `${base(clientId)}/callees/${encodeURIComponent(c.calleeId)}`));
   const byId = new Map<string, Record<string, string>>();
-  for (const { profile } of callees) for (const log of profile.logs ?? []) byId.set(log.id, { ...callRow(profile, log), "Recording URL": links.get(log.id) ?? "" });
+  for (const { profile } of callees) for (const log of profile.logs ?? []) byId.set(log.id, { ...callRow(profile, log), "Recording URL": recordingHref(origin, clientId, log.id) });
   const rows = [...byId.values()].sort((a, b) => callKey(b).localeCompare(callKey(a))).slice(0, max);
   return { columns: columnsOf(rows, CALL_COLUMNS), rows, total: first.stats?.totalCalls ?? null };
 }
@@ -257,28 +257,18 @@ function syncRow(event: CalloutEvent) {
   return row;
 }
 
-// The payload's recording link, read from the text so a cut-short payload still gives it.
-const linkOf = (preview: string | undefined) => (preview ? (/"recordingUrl"\s*:\s*"((?:[^"\\]|\\.)*)"/.exec(preview)?.[1] ?? "") : "").replace(/\\\//g, "/");
-
 export async function syncedRecords(
   cookie: string,
   clientId: string,
   max = Infinity,
-): Promise<Sheet & { total: number | null; delivered: number | null; links: Map<string, string> }> {
+): Promise<Sheet & { total: number | null; delivered: number | null }> {
   const { first, items } = await allPages<CalloutEvent, { aggregate?: Aggregate }>(cookie, `${base(clientId)}/callout-logs`, (e) => e.id, max);
   const sorted = items.sort((a, b) => b.at.localeCompare(a.at));
-  // Newest link per call: a retry or recording.ready can carry a fresher one.
-  const links = new Map<string, string>();
-  for (const e of sorted) {
-    const link = linkOf(e.payloadPreview);
-    const callId = typeof e.callId === "string" ? e.callId : "";
-    if (link && callId && !links.has(callId)) links.set(callId, link);
-  }
   const seen = new Set<unknown>();
   const rows = sorted.map((e) => {
     const latest = !seen.has(e.callId);
     seen.add(e.callId);
     return { ...syncRow(e), "Latest Attempt": latest ? "Yes" : "No" };
   });
-  return { columns: columnsOf(rows, SYNC_COLUMNS), rows, total: first.aggregate?.total ?? null, delivered: first.aggregate?.delivered ?? null, links };
+  return { columns: columnsOf(rows, SYNC_COLUMNS), rows, total: first.aggregate?.total ?? null, delivered: first.aggregate?.delivered ?? null };
 }
