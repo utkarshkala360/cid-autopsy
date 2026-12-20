@@ -2,13 +2,12 @@ import "server-only";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { purposeKey } from "@/lib/crypto";
 
-// Public recording links for exports sent to clients (owner, 2026-12-20). CallAnchor's own link is
-// signed for 5 minutes, so the sheet carries `/recording/<token>` instead: anyone holding the file
-// can open it without signing in, and each click asks CallAnchor for a fresh link. The token names
-// one call of one client and the member who exported it; it is signed, so it can't be changed to
-// reach another call. No expiry of its own: it plays until CallAnchor's retention removes the
-// recording (owner). It stops when the exporting member is removed or loses CallAnchor, and
-// rotating CREDENTIALS_ENCRYPTION_KEY ends every link.
+// Recording links for exports sent to clients (owner, 2026-12-20). CallAnchor's own link is signed
+// for 5 minutes, so the sheet carries `/recording/<token>` instead, and each click asks CallAnchor
+// for a fresh link with the clicker's own CallAnchor sign-in (see recording-viewer.ts). The token
+// names one call of one client, plus the member who exported it (a record only, not a permission);
+// it is signed, so it can't be edited into another call. No expiry of its own: it plays until
+// CallAnchor's retention removes the recording (owner).
 const VERSION = "r1";
 const ID_PATTERN = /^[\w-]{1,100}$/;
 
